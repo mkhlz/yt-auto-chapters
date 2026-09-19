@@ -31,10 +31,26 @@ const taggedRequestId = window.location.hash.startsWith(TAG_PREFIX)
 // Give the composer this long to appear before reporting failure.
 const COMPOSER_TIMEOUT_MS = 30 * 1000
 
+// Gemini can respond with a plain-text refusal or error instead of chapters
+// ("I seem to be encountering an error. Can I try something else for you?"
+// is a real one it gives). That never matches parseWebAnswer, so without
+// this the job just sat there until the background worker's own multi-minute
+// timeout gave up — accurate, but slow, when the page has plainly already
+// finished and answered. Once the page stops changing for this long, it's
+// treated as done producing output; if that still isn't a valid answer, it's
+// reported as a failure right away instead of waiting on the outer timeout.
+// This is a "not currently changing" ile check, not a fixed deadline, so a
+// slow-but-working long video is never cut off early — it only fires once
+// generation has visibly stopped, gauged by the page's own text settling
+// rather than any fixed deadline.
+const QUIET_PERIOD_MS = 5000
+
 const loadedAt = Date.now()
 let submitting = false
 let finished = false
 let scanScheduled = false
+let lastObservedText = ""
+let lastObservedChangeAt = 0
 
 const isVisible = (element: Element | null): element is HTMLElement => {
   if (!(element instanceof HTMLElement)) {
@@ -201,6 +217,21 @@ const submitPrompt = async (job: WebJob) => {
   }
 }
 
+// A few phrasings Gemini is known to use when it can't do this ("I seem to
+// be encountering an error. Can I try something else for you?" is a real,
+// observed one). Only used to pull a short, readable excerpt for the error
+// message when one of these is found — never to decide pass/fail on its own,
+// since the quiescence check in scan() already covers any response that
+// finishes without valid JSON, worded like this or not.
+const ERROR_HINT_PATTERN =
+  /[^.!?\n]*(encountering an error|something went wrong|unable to (process|watch|access)|can.?t (watch|access|process)|try (something|again)|I.?m unable)[^.!?\n]*[.!?]?/i
+
+const extractResponseExcerpt = (text: string) => {
+  const match = text.match(ERROR_HINT_PATTERN)
+
+  return match?.[0]?.trim().slice(0, 200) || null
+}
+
 // Gemini streams its answer; a partial JSON block fails to parse, so the
 // first successful parse is the complete answer.
 const captureAnswer = async (job: WebJob) => {
@@ -214,11 +245,38 @@ const captureAnswer = async (job: WebJob) => {
     }
   }
 
-  const parsed = parseWebAnswer(document.body?.innerText ?? "", job.requestId)
+  const bodyText = document.body?.innerText ?? ""
+  const parsed = parseWebAnswer(bodyText, job.requestId)
 
   if (parsed) {
     await report({ ...parsed, ok: true, requestId: job.requestId })
+
+    return
   }
+
+  if (bodyText !== lastObservedText) {
+    lastObservedText = bodyText
+    lastObservedChangeAt = Date.now()
+
+    return
+  }
+
+  if (
+    bodyText.trim().length === 0 ||
+    Date.now() - lastObservedChangeAt < QUIET_PERIOD_MS
+  ) {
+    return
+  }
+
+  const excerpt = extractResponseExcerpt(bodyText)
+
+  await report({
+    error: excerpt
+      ? `Gemini did not return chapters: "${excerpt}"`
+      : "Gemini finished responding without returning chapters",
+    ok: false,
+    requestId: job.requestId
+  })
 }
 
 const scan = async () => {

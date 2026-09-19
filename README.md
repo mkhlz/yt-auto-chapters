@@ -99,6 +99,43 @@ underlying element hasn't actually changed. There's a regression test
 (`tests/extension.spec.ts`) that fires a burst of unrelated mutations with
 the mouse held still, specifically so this can't quietly come back.
 
+## The button getting stuck on "Generating chapters..."
+
+The actual cause, once tracked down: Gemini can answer with a plain-text
+refusal or error instead of chapters — "I seem to be encountering an error.
+Can I try something else for you?" is a real one it gives, on an otherwise
+completely ordinary short video. That text never matches the JSON parser
+looking for chapters, and the Gemini-tab content script (`src/contents/
+gemini.ts`) had no other way to notice Gemini was actually done responding —
+it just kept quietly waiting for JSON that was never going to arrive, until
+the background worker's own multi-minute timeout eventually gave up. That
+timeout is accurate, but for something that plainly already finished, "wait
+several minutes to time out" reads exactly like being stuck.
+
+**The fix:** the content script now watches whether the page is still
+changing at all, not just whether it's found valid JSON yet. Once the page's
+text stops changing for a few seconds, that's treated as Gemini being done —
+if there's still no valid JSON at that point, it's reported as a failure
+immediately, with a short excerpt of what Gemini actually said (so "Gemini
+did not return chapters: 'I seem to be encountering an error.'" shows up in
+the button instead of a silent hang). This is based on the page actually
+going quiet, not a fixed deadline, so a slow-but-working long video is never
+cut off early — it only fires once generation has visibly stopped one way or
+the other.
+
+Two more defensive layers went in alongside this, for failure modes that
+aren't specific to Gemini refusing:
+
+- A backstop on the content script's own side, in case the background
+  service worker is killed mid-request without ever calling back (a real
+  MV3 failure mode — a service worker can be terminated while a long await
+  is pending, and the message port doesn't always report that cleanly). The
+  button no longer waits on a promise that might never resolve at all.
+- A periodic check for a button stuck on "Generating chapters..." with
+  nothing left to react to it — no new page activity, no storage change —
+  so a truly stale in-flight state still gets re-evaluated instead of
+  sitting there until something else happens to touch the page.
+
 ## Caching, so a video already done never costs another request
 
 Generating chapters costs a Gemini request either way (an API call, or a

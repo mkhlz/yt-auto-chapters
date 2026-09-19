@@ -60,7 +60,15 @@ export const WEB_JOB_TIMEOUT_CEILING_MS = 20 * 60 * 1000
 export const PROMPT_VERSION = 2
 
 // A request older than this is treated as dead (worker killed, tab closed).
-export const IN_FLIGHT_TTL_MS = 10 * 60 * 1000
+// Must exceed the longest a legitimate request can actually take: both
+// methods run in sequence when fallback is on, each up to its own ceiling,
+// plus room for the overhead of opening a window and waiting on it. Too
+// short here and a still-working request on a long video gets treated as
+// dead and started a second time; that duplicate run is the real cost of
+// getting this wrong, not how quickly a genuinely dead one is noticed (the
+// button itself no longer waits on this — see requestChapters).
+export const IN_FLIGHT_TTL_MS =
+  API_TIMEOUT_CEILING_MS + WEB_JOB_TIMEOUT_CEILING_MS + 2 * 60 * 1000
 
 export type GeminiChapter = {
   end?: string

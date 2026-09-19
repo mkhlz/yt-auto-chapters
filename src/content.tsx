@@ -722,6 +722,28 @@ const sendMessage = <TResponse,>(message: unknown) =>
     })
   })
 
+// Backstop for a background worker that dies mid-request without ever
+// calling back (a real MV3 failure mode: the service worker can be killed
+// while a long await is pending, and the message port doesn't always report
+// that cleanly). Without this the button waits on a promise that may never
+// resolve at all. ms should match how long a legitimate request can actually
+// take, not be some arbitrary shorter guess, or this fires on real work.
+const withTimeout = <TValue,>(promise: Promise<TValue>, ms: number, message: string) =>
+  new Promise<TValue>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), ms)
+
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        window.clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+
 const getLocalStorageValue = <TValue,>(key: string) =>
   new Promise<TValue | undefined>((resolve, reject) => {
     chrome.storage.local.get([key], (result) => {
@@ -1994,7 +2016,11 @@ const requestChapters = async (force: boolean) => {
   updateSummaryButton("Generating chapters...", "busy", true)
 
   try {
-    const response = await sendMessage<GenerateChaptersResponse>(message)
+    const response = await withTimeout(
+      sendMessage<GenerateChaptersResponse>(message),
+      IN_FLIGHT_TTL_MS,
+      "No response — the background worker may have been stopped. Try again."
+    )
 
     if (!response.ok) {
       console.error("[yt-auto-chapters]", response.error)
@@ -2649,9 +2675,29 @@ const installMutationObserver = () => {
   })
 }
 
+// A busy button only otherwise re-checks its own state when a DOM mutation
+// or a storage change happens to trigger it. On an idle page — nothing else
+// changing, background worker gone quiet or dead — neither ever fires, and
+// nothing re-evaluates whether the in-flight flag it's waiting on is even
+// still valid, so it can just sit on "Generating chapters..." indefinitely.
+// This periodic check is the backstop for that; harmless and cheap the rest
+// of the time, since it only reads storage.
+const installBusyButtonWatchdog = () => {
+  window.setInterval(() => {
+    const button = document.getElementById(
+      SUMMARY_BUTTON_ID
+    ) as HTMLButtonElement | null
+
+    if (button?.dataset.state === "busy") {
+      void syncSummaryButtonState()
+    }
+  }, 30 * 1000)
+}
+
 const bootstrap = () => {
   installHistoryListeners()
   installKeyboardShortcut()
+  installBusyButtonWatchdog()
 
   if (document.readyState === "loading") {
     window.addEventListener(
