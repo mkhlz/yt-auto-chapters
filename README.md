@@ -1,62 +1,129 @@
 # YT Auto Chapters
 
-A private browser extension that adds chapters to YouTube videos that do not
-already have them. It renders them as real chapter marks on the seek bar,
-plus a chapter list in the player and under the video.
+A private browser extension that watches a YouTube video with Gemini and adds
+chapters to it, on videos that don't already have any. Real segments on the
+seek bar, a hover preview that actually stays on screen, and a sidebar you
+can jump around from without leaving the video.
+
+It exists because the free extensions that already do this are either
+fragile, single-method, or both, and the paid ones ask for a subscription to
+do something that costs a few cents in API calls. This does one method for
+free and one with your own key, whichever you'd rather trust, with the other
+as a fallback.
+
+## Where it came from
 
 Started as a fork of [Auto Chapters for
 YouTube](https://github.com/MohammadRRamis/summarize-youtube-videos) (MIT).
-That extension's DOM injection work (mounting into YouTube's player, drawing
-chapter segments on the seek bar) is the base this project builds on. Its
-"drive the Gemini web app in a tab" idea is kept as one of two chapter
-generation methods, alongside a proper Gemini API key path.
+That extension's DOM work — mounting into YouTube's player, drawing chapter
+segments on the seek bar, the panel under the video — is the base this
+project builds on, and its "drive the Gemini web app in a tab" idea survives
+as one of the two generation methods here. Everything else grew out of
+running the original for a day and hitting its rough edges one at a time:
+a hover label that vanished the instant the mouse stopped moving, a button
+that jumped around whenever another extension's button so much as twitched,
+and no way to fall back to something more reliable when the free path had a
+bad day.
 
-## Why fork instead of just using it
+## What it does
 
-The upstream extension is free because it automates the Gemini website
-instead of calling an API, so it needs no key. In practice it had two
-problems:
-
-1. **The hover fix.** Hovering the seek bar over a generated chapter should
-   show the chapter name, but the name disappeared the moment the mouse
-   stopped moving. YouTube periodically clears its own tooltip text, and the
-   old code wrote the chapter name into that same YouTube element, so
-   YouTube's own clear wiped it out a moment later.
-2. **No way to use your own key.** When the Gemini website changes its
-   layout, quota, or requires an extra click, the whole extension stops
-   working with no fallback and no visibility into why.
-
-## What's different here
-
-- **Two chapter methods**, chosen in the extension's options:
-  - **Gemini web (free).** Same idea as upstream: opens a background Gemini
-    tab, asks it to watch the video, reads back the answer. The chat is
-    saved in your normal Gemini history, so it doubles as an archive of
-    every video you've generated chapters for.
+- **Two ways to generate chapters**, picked in the extension's options page:
+  - **Gemini web (free).** Opens a background, minimized, unfocused window
+    (not a tab you'll see or a window that steals focus), asks Gemini to
+    watch the video, and reads back its answer. The chat lands in your
+    normal Gemini history, so it doubles as an archive of every video you've
+    run this on. If it fails, the window un-minimizes and focuses itself so
+    you can see why (sign-in wall, layout change) instead of it sitting there
+    silently.
   - **Gemini API (your key).** Calls `generativelanguage.googleapis.com`
-    directly with an API key from
-    [aistudio.google.com/apikey](https://aistudio.google.com/apikey),
-    passing the YouTube URL straight to the model and asking for structured
-    JSON output. No browser tab needed.
-  - Either one can be set as primary, with the other as an automatic
-    fallback if the primary fails (wrong key, quota, Gemini not signed in,
-    page layout change, etc).
-- **Hover fix.** The chapter name shown while hovering the seek bar is now
-  drawn by our own element, positioned every animation frame from the
-  tooltip's position, and only ever cleared by actually leaving the seek bar
-  area. Whether or not YouTube's own tooltip text is present, the chapter
-  name stays.
-- **In-player chapter sidebar.** A list icon in the player's control bar (or
-  `Shift+C`) opens a sidebar over the video with every chapter, its
-  timestamp, and the video's summary. Clicking a chapter jumps to it. The
-  currently playing chapter is highlighted and the sidebar auto-scrolls to
-  follow it. This works in fullscreen, unlike the panel under the video.
-- **Toggle button.** The page button now reads "Generate Chapters" only when
-  there is nothing yet; once chapters exist it becomes "Show chapters" /
-  "Hide chapters" for the panel under the video, instead of a permanently
-  disabled "Chapters generated" label.
-- **Regenerate.** The sidebar has a "Regenerate" action if the first attempt
-  produced weak or wrong chapters.
+    directly with a key from
+    [aistudio.google.com/apikey](https://aistudio.google.com/apikey), passing
+    the YouTube URL straight to the model and asking for structured JSON
+    back. No tab, no window, just a request.
+  - Either one can be primary, with the other as an automatic fallback.
+    A real model dropdown in settings shows a starting list before you've
+    entered a key, and your key's actual available models after you test it.
+- **A hover label that survives sitting still.** Point at a spot on the seek
+  bar and the chapter name shows up below the preview thumbnail — and stays
+  there whether or not the mouse ever moves again, which took genuinely more
+  effort than it should have (see below).
+- **A sidebar**, opened from its own button in the corner of the player or
+  with `Shift+C`: every chapter, its timestamp, and the video's summary, all
+  in one scrolling list. Click a chapter to jump to it. The one currently
+  playing is highlighted and the sidebar follows it. Click outside the
+  sidebar to close it. Works in fullscreen, unlike the panel under the video.
+- **A panel under the video too**, toggled by the same button that starts
+  generation — it reads "Generate Chapters" until there's something to show,
+  then becomes "Show chapters" / "Hide chapters".
+- **Regenerate**, in the sidebar, for when the first pass produced weak or
+  wrong chapters.
+- Chapters always come back in English, translated rather than
+  transliterated, regardless of what language the video is actually in.
+
+## The hover bug, in full
+
+This is worth writing down because it took two attempts to actually fix, and
+the reason why is instructive.
+
+The upstream extension wrote the chapter name straight into one of YouTube's
+own tooltip elements. YouTube clears that element's text a moment after the
+mouse stops moving (as part of its own preview-tooltip lifecycle), which
+wiped out the borrowed name right along with it — so the label only ever
+looked like it worked while the mouse was actively moving.
+
+**First fix:** stop touching YouTube's tooltip; draw the name in our own
+element, positioned from wherever YouTube's preview tooltip currently is.
+This didn't work either, for a subtler reason: the position was still
+*derived from* whether that tooltip was currently visible, and YouTube hides
+its own tooltip on the same "mouse went idle" schedule. Same bug, one layer
+down.
+
+**Second fix, the actual one:** it turned out the extension's own remount
+logic was the real culprit. The chapter UI re-scans and rebuilds itself on
+*any* nearby DOM mutation — and YouTube's tooltip mutates constantly while
+you hover the seek bar. Every rebuild unconditionally tore down and
+recreated the hover event listeners, and that teardown cleared the hover
+state as a side effect. While the mouse kept moving, a fresh `mousemove`
+re-populated the label before anyone would notice; the instant it stopped,
+nothing re-triggered it after the next teardown, so it just stayed cleared.
+The fix was to make that rebuild idempotent: skip it entirely when the
+underlying element hasn't actually changed. There's a regression test
+(`tests/extension.spec.ts`) that fires a burst of unrelated mutations with
+the mouse held still, specifically so this can't quietly come back.
+
+## Known interactions with other extensions
+
+- **Videos that already have real YouTube chapters.** Detected before
+  anything is rendered — no button, no seek bar segments, no sidebar. This
+  is checked fresh every time the page changes, not cached, so it stays
+  correct if a creator adds chapters to a video you'd already generated
+  chapters for.
+- **SponsorBlock.** Different purpose (segment skipping, plus its own
+  optional community chapters), and safe to run alongside this extension.
+  The one real interaction found: SponsorBlock's own buttons in the player's
+  control row can insert or resize a sibling on hover, which used to shove
+  this extension's chapter button out from under the mouse because both
+  lived in the same flex row. Fixed by giving this extension's button its
+  own fixed spot on the player instead of sharing that row with anyone.
+  Storage and messaging are fully isolated per extension by the browser
+  itself, so there's no way for the two to collide on that front regardless.
+- **Other "generate chapters with AI" extensions** (the original Auto
+  Chapters for YouTube, or similar ones like "YouTube AI Chapters"). These
+  are not meant to run at the same time as this one, or as each other — they
+  all mount similar-looking UI into the same player areas and can stomp on
+  one another's DOM. Keep exactly one enabled.
+- **Anything else that mounts into YouTube's native chapter container**
+  (`.ytp-chapters-container`). This extension hides YouTube's own default
+  segment there while showing generated chapters, and used to do that by
+  hiding *every* element in that container it didn't recognize — which would
+  have silently hidden anything another extension put there too. It now only
+  ever hides YouTube's own native segment markup specifically, leaving
+  anything else alone.
+
+None of this is exhaustive; it's what turned up from reading the code and
+testing against SponsorBlock and one other AI-chapters extension. If
+something else conflicts, it's worth a look at `mountGeneratedChapterPanel`
+and the mount-target finders in `src/content.tsx` first.
 
 ## Setup
 
@@ -69,18 +136,15 @@ Then in your browser (Chrome, Brave, Edge, or any other Chromium browser):
 
 1. Open the extensions page (`chrome://extensions` works in all of them;
    Brave's own `brave://extensions` is the same page).
-2. **If the original Auto Chapters for YouTube extension is installed,
-   disable it first.** Both extensions inject the same kind of elements into
-   the YouTube page and will conflict if both are active.
+2. **If another "generate chapters with AI" extension is installed, disable
+   it first** — see Known interactions above.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and select `build/chrome-mv3-prod`.
-5. Click the extension's icon (or open its options from the extensions page)
-   to choose a method:
-   - Leave it on **Gemini web (free)** to match the original extension's
-     behavior with no setup, or
-   - Switch to **Gemini API** and paste a key from
-     [aistudio.google.com/apikey](https://aistudio.google.com/apikey), then
-     use "Test key and list models" to confirm it works.
+5. Open the extension's popup or options page to choose a method:
+   - Leave it on **Gemini web (free)** for no setup at all, or
+   - Switch to **Gemini API**, paste a key from
+     [aistudio.google.com/apikey](https://aistudio.google.com/apikey), and
+     use "Test key and list models" to pick a model and confirm it works.
    - Fallback to the other method is on by default.
 
 For active development, `pnpm dev` starts Plasmo's watch build in
@@ -88,34 +152,36 @@ For active development, `pnpm dev` starts Plasmo's watch build in
 
 ## How it works
 
-- `src/content.tsx` runs on `youtube.com/watch` pages. It detects whether the
+- `src/content.tsx` runs on `youtube.com/watch` pages. It detects whether a
   video already has native chapters, shows the Generate Chapters button when
-  it doesn't, and renders whatever chapters are stored for a video: seek bar
-  segments, the hover label, the panel under the video, and the in-player
-  sidebar.
+  it doesn't, and renders whatever chapters are stored for that video: seek
+  bar segments, the hover label, the panel under the video, and the
+  in-player sidebar.
 - `src/background.ts` is the service worker. It owns both chapter methods,
   tries the configured primary one, falls back to the other if enabled, and
-  caches the result in `chrome.storage.local` (capped at the newest 500
+  caches results in `chrome.storage.local` (capped at the newest 500
   videos).
-- `src/contents/gemini.ts` runs only on tabs the background worker itself
+- `src/contents/gemini.ts` runs only in windows the background worker itself
   opens (tagged with a `#yac-<id>` hash), types the prompt into Gemini, and
   reads back its JSON answer. It never touches a Gemini tab it didn't open.
 - `src/chapters.ts` holds everything both sides need to agree on: storage
-  keys, the prompt text, the JSON schema for the API's structured output, and
+  keys, prompt text, the JSON schema for the API's structured output, and
   timestamp parsing.
 - `src/settings-form.tsx` is the shared options/popup UI.
 
 ## Status
 
 - Chapter generation, both methods, with fallback: done.
-- Seek bar segments, hover label fix, in-player sidebar, panel toggle: done.
+- Seek bar segments, hover label, in-player sidebar, click-outside-to-close,
+  panel toggle: done.
 - `pnpm build` and `pnpm typecheck` are clean.
 - `tests/extension.spec.ts` covers the UI against stored chapters (button
-  states, seek bar segments, hover label persistence, the sidebar, SPA
-  navigation) using a mocked YouTube page. It does not yet exercise the
-  actual generation request end to end (would need to fake the Gemini API
-  response and the Gemini web tab), so a change to `background.ts` or
-  `contents/gemini.ts` should still be checked by hand against a real video.
+  states, seek bar segments, hover label persistence under DOM churn, the
+  sidebar, SPA navigation) using a mocked YouTube page. It does not yet
+  exercise the actual generation request end to end (would need to fake the
+  Gemini API response and the Gemini web window), so a change to
+  `background.ts` or `contents/gemini.ts` should still be checked by hand
+  against a real video.
 - Not submitted to any extension store; this stays a private, unpacked
   install.
 

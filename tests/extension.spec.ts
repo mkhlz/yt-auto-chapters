@@ -665,6 +665,13 @@ test("renders stored chapters as a native-style toggle, timeline and sidebar ove
   await youtubePage.keyboard.press("Shift+C")
   await expect(overlay).toBeVisible()
 
+  // Clicking outside the sidebar closes it; clicking inside it must not.
+  await overlay.locator(".yac-overlay-summary").click()
+  await expect(overlay).toBeVisible()
+
+  await youtubePage.locator("#description").click()
+  await expect(overlay).toBeHidden()
+
   assertNoRuntimeErrors(runtimeErrors)
 })
 

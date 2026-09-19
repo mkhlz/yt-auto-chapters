@@ -60,7 +60,11 @@ let generatedChapterHoverSync: {
   handleMove: (event: MouseEvent) => void
   progressBar: HTMLElement
 } | null = null
-let generatedChapterTooltipSync: MutationObserver | null = null
+let generatedChapterTooltipSync: {
+  chapters: ResolvedGeminiChapter[]
+  observer: MutationObserver
+  tooltips: HTMLElement[]
+} | null = null
 
 const isYoutubeWatchPage = () =>
   window.location.hostname === "www.youtube.com" &&
@@ -1011,7 +1015,7 @@ const unbindGeneratedChapterHoverSync = () => {
 }
 
 const unbindGeneratedChapterTooltipSync = () => {
-  generatedChapterTooltipSync?.disconnect()
+  generatedChapterTooltipSync?.observer.disconnect()
   generatedChapterTooltipSync = null
 }
 
@@ -1496,31 +1500,65 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
   }
 }
 
+const sameTooltipSet = (a: HTMLElement[], b: HTMLElement[]) =>
+  a.length === b.length && a.every((element, index) => element === b[index])
+
 const bindGeneratedChapterTooltipSync = (chapters: ResolvedGeminiChapter[]) => {
   const tooltips = Array.from(
     document.querySelectorAll<HTMLElement>("#movie_player .ytp-tooltip")
   )
 
-  unbindGeneratedChapterTooltipSync()
-
   if (tooltips.length === 0) {
+    unbindGeneratedChapterTooltipSync()
+
     return
   }
 
-  const observer = new MutationObserver(() => {
+  // mountGeneratedChapterPanel re-runs on every unrelated DOM mutation
+  // nearby, which a busy player (another extension updating its own overlay,
+  // for one) can produce very often. Observing the same elements again on
+  // every run would still work, but re-creating the MutationObserver that
+  // often is wasteful; skip it when nothing actually changed.
+  if (
+    generatedChapterTooltipSync &&
+    sameTooltipSet(generatedChapterTooltipSync.tooltips, tooltips)
+  ) {
+    generatedChapterTooltipSync.chapters = chapters
     syncGeneratedTimelineTooltipFromTimestamp(chapters)
-  })
+
+    return
+  }
+
+  unbindGeneratedChapterTooltipSync()
+
+  // sync IS generatedChapterTooltipSync (assigned below, before the observer
+  // can possibly fire): see bindGeneratedChapterSync for why the callback
+  // needs to read chapters off this shared object rather than close over the
+  // parameter directly.
+  let sync!: {
+    chapters: ResolvedGeminiChapter[]
+    observer: MutationObserver
+    tooltips: HTMLElement[]
+  }
+
+  sync = {
+    chapters,
+    observer: new MutationObserver(() => {
+      syncGeneratedTimelineTooltipFromTimestamp(sync.chapters)
+    }),
+    tooltips
+  }
 
   for (const tooltip of tooltips) {
-    observer.observe(tooltip, {
+    sync.observer.observe(tooltip, {
       characterData: true,
       childList: true,
       subtree: true
     })
   }
 
-  generatedChapterTooltipSync = observer
-  syncGeneratedTimelineTooltipFromTimestamp(chapters)
+  generatedChapterTooltipSync = sync
+  syncGeneratedTimelineTooltipFromTimestamp(sync.chapters)
 }
 
 const createChapterButton = (chapter: ResolvedGeminiChapter) => {
@@ -1774,6 +1812,22 @@ const scrollOverlayListTo = (item: HTMLElement) => {
   }
 }
 
+// Capture phase, so this runs before the overlay's or the toggle button's own
+// click handler could stop the event from bubbling: whether a click counts as
+// "outside" is decided here by actual containment, not by hoping propagation
+// reaches this listener.
+const handleOutsideOverlayClick = (event: MouseEvent) => {
+  const overlay = document.getElementById(OVERLAY_ID)
+  const button = document.getElementById(OVERLAY_BUTTON_ID)
+  const target = event.target as Node | null
+
+  if (overlay?.contains(target) || button?.contains(target)) {
+    return
+  }
+
+  setOverlayVisibility(false)
+}
+
 const setOverlayVisibility = (isOpen: boolean) => {
   overlayOpen = isOpen
 
@@ -1793,6 +1847,12 @@ const setOverlayVisibility = (isOpen: boolean) => {
   }
 
   button?.setAttribute("aria-pressed", String(isOpen))
+
+  document.removeEventListener("click", handleOutsideOverlayClick, true)
+
+  if (isOpen) {
+    document.addEventListener("click", handleOutsideOverlayClick, true)
+  }
 }
 
 const requestChapters = async (force: boolean) => {
@@ -1994,6 +2054,7 @@ const removeOverlay = () => {
   document.getElementById(OVERLAY_ID)?.remove()
   document.getElementById(OVERLAY_BUTTON_ID)?.remove()
   document.getElementById(HOVER_LABEL_ID)?.remove()
+  document.removeEventListener("click", handleOutsideOverlayClick, true)
   overlayOpen = false
 }
 
@@ -2176,6 +2237,16 @@ const mountGeneratedChapterPanel = async () => {
             child.id === CHAPTER_TIMELINE_ID ||
             child.dataset.plasmoGenerated === "true"
           ) {
+            continue
+          }
+
+          // Only hide YouTube's own native segment markup here. Some other
+          // extension mounting an element into this same container (not
+          // something we've observed, but nothing rules it out either) would
+          // otherwise get silently blanked out for as long as our chapters
+          // are shown, which is indistinguishable from that extension being
+          // broken.
+          if (!child.classList.contains("ytp-chapter-hover-container")) {
             continue
           }
 
