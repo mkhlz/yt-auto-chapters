@@ -42,6 +42,12 @@ let overlayOpen = false
 let hoveredChapterTitle: string | null = null
 let hoverLabelFrame: number | null = null
 let isHoveringProgressBar = false
+// Last place (relative to the player) to draw the hover label, kept fresh by
+// mouse movement and, when available, refined against YouTube's own preview
+// tooltip. Never cleared just because that tooltip becomes hidden: YouTube
+// hides its own preview after the mouse sits still for a moment, which is
+// exactly the case this label needs to keep working through.
+let hoverLabelAnchor: { left: number; top: number } | null = null
 let generatedChapterMountSequence = 0
 let generatedChapterSync: {
   callback: () => void
@@ -1064,32 +1070,41 @@ const positionHoverLabel = () => {
     return
   }
 
+  const playerRect = player.getBoundingClientRect()
   const tooltip = findVisiblePreviewTooltip(player)
 
-  if (!tooltip) {
-    label.hidden = true
+  // Refine against YouTube's own preview when it happens to be showing: it
+  // clears the "Pull up for precise seeking" hint and the thumbnail, and in
+  // the pulled-up precise mode its position is not a simple function of the
+  // mouse x. When it isn't showing (idle mouse, or that hint state), fall
+  // back to the last position computed straight from the mouse, rather than
+  // hiding the label.
+  if (tooltip) {
+    const tooltipRect = tooltip.getBoundingClientRect()
+
+    hoverLabelAnchor = {
+      left: tooltipRect.left + tooltipRect.width / 2 - playerRect.left,
+      // Clear the whole tooltip card, hint text included, not just the
+      // thumbnail inside it.
+      top: tooltipRect.top - playerRect.top - 20
+    }
+  }
+
+  if (!hoverLabelAnchor) {
     hoverLabelFrame = window.requestAnimationFrame(positionHoverLabel)
 
     return
   }
 
-  const playerRect = player.getBoundingClientRect()
-  const tooltipRect = tooltip.getBoundingClientRect()
-  const thumbnail = tooltip.querySelector<HTMLElement>(".ytp-tooltip-bg")
-  const topEdge =
-    thumbnail && isVisible(thumbnail)
-      ? thumbnail.getBoundingClientRect().top
-      : tooltipRect.top
-
   if (label.textContent !== hoveredChapterTitle) {
     label.textContent = hoveredChapterTitle
   }
 
-  label.style.left = `${tooltipRect.left + tooltipRect.width / 2 - playerRect.left}px`
-  label.style.top = `${topEdge - playerRect.top - 6}px`
+  label.style.left = `${hoverLabelAnchor.left}px`
+  label.style.top = `${hoverLabelAnchor.top}px`
   label.hidden = false
 
-  // Keep following the tooltip until the hover ends.
+  // Keep following the mouse/tooltip until the hover ends.
   hoverLabelFrame = window.requestAnimationFrame(positionHoverLabel)
 }
 
@@ -1105,6 +1120,8 @@ const setGeneratedTimelineTooltipTitle = (title: string) => {
       window.cancelAnimationFrame(hoverLabelFrame)
       hoverLabelFrame = null
     }
+
+    hoverLabelAnchor = null
 
     const label = document.getElementById(HOVER_LABEL_ID)
 
@@ -1337,6 +1354,22 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
 
     isHoveringProgressBar = true
+
+    // A position derived straight from the mouse, so the label has somewhere
+    // to draw itself even before (or after) YouTube's own preview tooltip is
+    // available. positionHoverLabel prefers the tooltip's own position when
+    // it can find one.
+    const player = document.getElementById("movie_player")
+
+    if (player) {
+      const playerRect = player.getBoundingClientRect()
+
+      hoverLabelAnchor = {
+        left: clientX - playerRect.left,
+        top: rect.top - playerRect.top - 34
+      }
+    }
+
     setGeneratedTimelineHoverPreview(ratio * durationSeconds)
   }
 

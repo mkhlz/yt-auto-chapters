@@ -131,6 +131,15 @@ export const SettingsForm = () => {
         Close the Gemini tab when done (chat stays in history)
       </label>
 
+      <div className="plasmo-rounded-lg plasmo-border plasmo-border-[#e5e5e5] plasmo-p-3">
+        <p className="plasmo-text-xs plasmo-text-[#606060]">
+          The key and model below are only used for <b>Gemini API</b> mode
+          (as main method or as fallback). The free web mode uses whatever
+          model your Gemini account has selected at gemini.google.com; there
+          is nothing to configure for it here.
+        </p>
+      </div>
+
       <div>
         <label className={label} htmlFor="api-key">
           Gemini API key
@@ -163,6 +172,10 @@ export const SettingsForm = () => {
             update("model", event.target.value.trim() || DEFAULT_MODEL)
           }
         />
+        <p className="plasmo-mt-1 plasmo-text-xs plasmo-text-[#606060]">
+          Type any Gemini model id, or add your key above and press "Test key
+          and list models" to pick from a list of models it can use.
+        </p>
         <datalist id="model-options">
           {models.map((model) => (
             <option key={model.name} value={model.name}>
