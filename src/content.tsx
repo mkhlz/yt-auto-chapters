@@ -51,6 +51,7 @@ let hoverLabelAnchor: { left: number; top: number } | null = null
 let generatedChapterMountSequence = 0
 let generatedChapterSync: {
   callback: () => void
+  chapters: ResolvedGeminiChapter[]
   video: HTMLVideoElement
 } | null = null
 let generatedChapterHoverSync: {
@@ -375,8 +376,10 @@ const injectButtonStyles = () => {
       color: #f1f1f1;
     }
 
-    /* Chapter name on the seek bar preview. Our own element, positioned from
-       the mouse, so YouTube re-rendering its tooltip cannot wipe it. */
+    /* Chapter name on the seek bar preview, sitting just below the preview
+       thumbnail (between it and the progress bar itself). Our own element,
+       positioned from the mouse, so YouTube re-rendering its tooltip cannot
+       wipe it. */
     #${HOVER_LABEL_ID} {
       position: absolute;
       z-index: 70;
@@ -391,7 +394,8 @@ const injectButtonStyles = () => {
       overflow: hidden;
       text-overflow: ellipsis;
       pointer-events: none;
-      transform: translate(-50%, -100%);
+      /* top/left mark this label's top-center point, not its bottom. */
+      transform: translate(-50%, 0);
     }
 
     #${HOVER_LABEL_ID}[hidden] {
@@ -1114,9 +1118,9 @@ const positionHoverLabel = () => {
 
     hoverLabelAnchor = {
       left: tooltipRect.left + tooltipRect.width / 2 - playerRect.left,
-      // Clear the whole tooltip card, hint text included, not just the
-      // thumbnail inside it.
-      top: tooltipRect.top - playerRect.top - 20
+      // Below the whole preview card (thumbnail and hint text included),
+      // not above it.
+      top: tooltipRect.bottom - playerRect.top + 6
     }
   }
 
@@ -1334,23 +1338,44 @@ const bindGeneratedChapterSync = (chapters: ResolvedGeminiChapter[]) => {
     return
   }
 
-  unbindGeneratedChapterSync()
+  // mountGeneratedChapterPanel runs on every unrelated DOM mutation nearby
+  // (YouTube's own tooltip updates while scrubbing, for one), which is far
+  // more often than the video element or the chapters actually change. Skip
+  // the pointless remove-and-reattach when it's already the right video,
+  // just keep the callback's chapters current (Regenerate replaces them).
+  if (generatedChapterSync?.video === video) {
+    generatedChapterSync.chapters = chapters
+    generatedChapterSync.callback()
 
-  const callback = () => {
-    updateGeneratedChapterUiState(chapters)
+    return
   }
 
-  video.addEventListener("timeupdate", callback)
-  video.addEventListener("seeking", callback)
-  video.addEventListener("loadedmetadata", callback)
-  video.addEventListener("durationchange", callback)
+  unbindGeneratedChapterSync()
 
-  generatedChapterSync = {
-    callback,
+  // sync IS generatedChapterSync (not a copy): mutating
+  // generatedChapterSync.chapters above must be visible to this callback's
+  // closure, since the callback stays registered across remounts.
+  const sync: {
+    callback: () => void
+    chapters: ResolvedGeminiChapter[]
+    video: HTMLVideoElement
+  } = {
+    callback: () => undefined,
+    chapters,
     video
   }
 
-  callback()
+  sync.callback = () => {
+    updateGeneratedChapterUiState(sync.chapters)
+  }
+
+  video.addEventListener("timeupdate", sync.callback)
+  video.addEventListener("seeking", sync.callback)
+  video.addEventListener("loadedmetadata", sync.callback)
+  video.addEventListener("durationchange", sync.callback)
+
+  generatedChapterSync = sync
+  sync.callback()
 }
 
 const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
@@ -1361,6 +1386,20 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
   if (!progressBar) {
     unbindGeneratedChapterHoverSync()
 
+    return
+  }
+
+  // This is the actual fix for the hover label vanishing: mountGeneratedChapterPanel
+  // re-runs on every unrelated DOM mutation nearby (YouTube's own tooltip
+  // updates while scrubbing produce a constant stream of these), and used to
+  // unconditionally tear down and rebuild the hover listeners every time.
+  // Tearing down called clearHover() as part of cleanup, which wiped out the
+  // in-progress hover the instant the mouse stopped moving: movement kept
+  // re-triggering mutations that re-showed the label fast enough to look
+  // fine, but the moment the mouse went still, nothing re-triggered it after
+  // the next teardown, so it stayed cleared. Skip entirely when this is
+  // already bound to the same progress bar element.
+  if (generatedChapterHoverSync?.progressBar === progressBar) {
     return
   }
 
@@ -1394,9 +1433,12 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
     if (player) {
       const playerRect = player.getBoundingClientRect()
 
+      // The label extends downward from this point, so leave enough room
+      // above the bar that it doesn't cover the bar itself. Corrects to sit
+      // just under the real preview card as soon as one is found.
       hoverLabelAnchor = {
         left: clientX - playerRect.left,
-        top: rect.top - playerRect.top - 34
+        top: rect.top - playerRect.top - 26
       }
     }
 

@@ -713,6 +713,23 @@ test("keeps the hovered chapter name visible after YouTube clears its own toolti
   await expect(hoverLabel).toBeVisible()
   await expect(hoverLabel).toHaveText("Deep dive")
 
+  // The actual bug, once the tooltip-text fix above stopped masking it:
+  // mountGeneratedChapterPanel re-runs on any unrelated DOM change nearby
+  // (which real YouTube produces constantly while scrubbing, from its own
+  // tooltip), and used to unconditionally tear down and rebuild the hover
+  // listeners on every run, clearing the hover as a side effect. That was
+  // invisible while the mouse kept moving (a fresh mousemove re-showed the
+  // label before anyone would notice) and only showed up once it stopped.
+  // Fire a burst of unrelated mutations with the mouse held still and make
+  // sure the label is untouched.
+  for (let i = 0; i < 5; i += 1) {
+    await triggerUnrelatedYoutubeMutation(youtubePage)
+  }
+
+  await youtubePage.waitForTimeout(300)
+  await expect(hoverLabel).toBeVisible()
+  await expect(hoverLabel).toHaveText("Deep dive")
+
   await progressBar.dispatchEvent("mouseleave")
   await expect(hoverLabel).toBeHidden()
 

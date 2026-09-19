@@ -17,11 +17,27 @@ const input =
 const button =
   "plasmo-rounded-full plasmo-px-4 plasmo-py-2 plasmo-text-sm plasmo-font-medium disabled:plasmo-opacity-50"
 
+// Shown before the key has ever been checked, so there's a real dropdown to
+// pick from immediately. "Test key and list models" replaces this with
+// whatever the key can actually use, which is the authoritative list.
+const CURATED_MODELS: { displayName: string; name: string }[] = [
+  { displayName: "Gemini 2.5 Flash — default, fast and cheap", name: "gemini-2.5-flash" },
+  { displayName: "Gemini 2.5 Flash-Lite — fastest, cheapest", name: "gemini-2.5-flash-lite" },
+  { displayName: "Gemini 2.5 Pro — most capable, slower and pricier", name: "gemini-2.5-pro" }
+]
+
+const CUSTOM_MODEL_VALUE = "__custom__"
+
 export const SettingsForm = () => {
   const [settings, setSettings] = useState<Settings>(withSettingDefaults({}))
   const [models, setModels] = useState<{ displayName: string; name: string }[]>(
     []
   )
+  // Whether the model field shows the free-text box instead of the dropdown.
+  // Not derived from settings.model on every render: picking "Custom" from
+  // the dropdown must stick even if that value happens to equal one of the
+  // listed models (a controlled <select> would otherwise snap back).
+  const [customModel, setCustomModel] = useState(false)
   const [status, setStatus] = useState("")
   const [cachedCount, setCachedCount] = useState(0)
 
@@ -29,8 +45,13 @@ export const SettingsForm = () => {
     void chrome.storage.local
       .get([SETTINGS_KEY, VIDEO_CHAPTERS_KEY])
       .then((stored) => {
-        setSettings(withSettingDefaults(stored[SETTINGS_KEY]))
+        const loaded = withSettingDefaults(stored[SETTINGS_KEY])
+
+        setSettings(loaded)
         setCachedCount(Object.keys(stored[VIDEO_CHAPTERS_KEY] ?? {}).length)
+        setCustomModel(
+          !CURATED_MODELS.some((model) => model.name === loaded.model)
+        )
       })
   }, [])
 
@@ -60,7 +81,20 @@ export const SettingsForm = () => {
 
     setModels(response.models)
     setStatus(`Key works. ${response.models.length} models available.`)
+
+    // The current model is now guaranteed to be in this list (falling back
+    // to its first entry otherwise), so the dropdown can take over.
+    if (response.models.length > 0) {
+      if (!response.models.some((model) => model.name === settings.model)) {
+        update("model", response.models[0].name)
+      }
+
+      setCustomModel(false)
+    }
   }
+
+  // The curated list until a key has been checked; the real list after.
+  const modelOptions = models.length > 0 ? models : CURATED_MODELS
 
   const clearCache = async () => {
     await chrome.storage.local.remove(VIDEO_CHAPTERS_KEY)
@@ -162,27 +196,40 @@ export const SettingsForm = () => {
         <label className={label} htmlFor="model">
           Model
         </label>
-        <input
+        <select
           id="model"
           className={input}
-          list="model-options"
-          placeholder={DEFAULT_MODEL}
-          value={settings.model}
-          onChange={(event) =>
-            update("model", event.target.value.trim() || DEFAULT_MODEL)
-          }
-        />
-        <p className="plasmo-mt-1 plasmo-text-xs plasmo-text-[#606060]">
-          Type any Gemini model id, or add your key above and press "Test key
-          and list models" to pick from a list of models it can use.
-        </p>
-        <datalist id="model-options">
-          {models.map((model) => (
+          value={customModel ? CUSTOM_MODEL_VALUE : settings.model}
+          onChange={(event) => {
+            if (event.target.value === CUSTOM_MODEL_VALUE) {
+              setCustomModel(true)
+
+              return
+            }
+
+            setCustomModel(false)
+            update("model", event.target.value)
+          }}>
+          {modelOptions.map((model) => (
             <option key={model.name} value={model.name}>
               {model.displayName}
             </option>
           ))}
-        </datalist>
+          <option value={CUSTOM_MODEL_VALUE}>Custom (type a model id)...</option>
+        </select>
+        {customModel && (
+          <input
+            className={`${input} plasmo-mt-2`}
+            placeholder={DEFAULT_MODEL}
+            value={settings.model}
+            onChange={(event) => update("model", event.target.value.trim())}
+          />
+        )}
+        <p className="plasmo-mt-1 plasmo-text-xs plasmo-text-[#606060]">
+          {models.length > 0
+            ? "This list is what your key can actually use."
+            : 'This is a starting list. Add your key above and press "Test key and list models" for the exact models it can use.'}
+        </p>
       </div>
 
       <div className="plasmo-flex plasmo-flex-wrap plasmo-gap-2">
