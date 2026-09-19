@@ -1116,11 +1116,23 @@ const positionHoverLabel = () => {
   if (tooltip) {
     const tooltipRect = tooltip.getBoundingClientRect()
 
+    // The timestamp pill ("8:34") sometimes renders slightly past
+    // tooltip.getBoundingClientRect()'s own bottom edge, which put our label
+    // right on top of it. Clear the timestamp specifically, not just the
+    // card's nominal box.
+    const timestamp = tooltip.querySelector<HTMLElement>(
+      ".ytp-tooltip-progress-bar-pill-time-stamp"
+    )
+    const lowestPoint =
+      timestamp && isVisible(timestamp)
+        ? timestamp.getBoundingClientRect().bottom
+        : tooltipRect.bottom
+
     hoverLabelAnchor = {
       left: tooltipRect.left + tooltipRect.width / 2 - playerRect.left,
-      // Below the whole preview card (thumbnail and hint text included),
-      // not above it.
-      top: tooltipRect.bottom - playerRect.top + 6
+      // Below the whole preview card (thumbnail, hint text, and timestamp
+      // included), not above it.
+      top: lowestPoint - playerRect.top + 10
     }
   }
 
