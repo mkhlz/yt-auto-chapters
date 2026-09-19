@@ -12,8 +12,43 @@ export const GEMINI_APP_URL = "https://gemini.google.com/app"
 export const DEFAULT_MODEL = "gemini-2.5-flash"
 // Keep storage bounded; oldest results are dropped past this.
 export const MAX_STORED_RESULTS = 500
-// How long the web tab gets to submit, answer and be read back.
-export const WEB_JOB_TIMEOUT_MS = 4 * 60 * 1000
+
+// Google's own video-understanding docs: "Models with a 1M context window
+// can process videos up to 3 hours long by default (at low media
+// resolution)" — which is what an unspecified resolution already resolves to
+// for video, so this is the ceiling for a normal request, not something
+// reachable only with extra configuration. Past this, coverage of the back
+// half of the video gets less reliable rather than failing outright, so this
+// is used to warn before generating, not to block it.
+export const SAFE_MAX_VIDEO_SECONDS = 3 * 60 * 60
+
+// Processing time is roughly proportional to how much video there is to look
+// at, not to the video's own wall-clock length, but a multi-hour film still
+// deserves more slack than a short clip so a slow-but-working request isn't
+// cut off by our own timeout rather than Gemini's. Floor covers fixed
+// overhead (opening a window, submitting a prompt) that doesn't scale with
+// video length; ceiling keeps a stuck request from hanging indefinitely.
+export const computeProcessingTimeoutMs = (
+  durationSeconds: number | null,
+  floorMs: number,
+  ceilingMs: number
+) => {
+  if (!durationSeconds || durationSeconds <= 0) {
+    return floorMs
+  }
+
+  const minutes = durationSeconds / 60
+
+  return Math.min(ceilingMs, floorMs + minutes * 5000)
+}
+
+export const API_TIMEOUT_FLOOR_MS = 5 * 60 * 1000
+export const API_TIMEOUT_CEILING_MS = 20 * 60 * 1000
+
+// Floor and ceiling for the web tab's own version of the same scaling: how
+// long it gets to open, submit the prompt, and read back an answer.
+export const WEB_JOB_TIMEOUT_FLOOR_MS = 4 * 60 * 1000
+export const WEB_JOB_TIMEOUT_CEILING_MS = 20 * 60 * 1000
 
 // Bump whenever chapterRules/buildChapterPrompt/buildWebPrompt changes in a
 // way that would affect existing output (a new rule, a language change, a
@@ -135,6 +170,9 @@ export type WebJob = {
   requestId: string
   // Set by the content script once the prompt is sent.
   submittedAt?: number
+  // How long this specific job gets before it's treated as dead, scaled by
+  // the background worker from the video's length (computeProcessingTimeoutMs).
+  timeoutMs: number
   videoId: string
   videoUrl: string
 }

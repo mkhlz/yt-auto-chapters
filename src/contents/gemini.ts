@@ -11,7 +11,6 @@ import type { PlasmoCSConfig } from "plasmo"
 import {
   parseWebAnswer,
   WEB_JOB_KEY,
-  WEB_JOB_TIMEOUT_MS,
   type WebJob,
   type WebJobResultMessage
 } from "~chapters"
@@ -122,7 +121,10 @@ const getJob = async () => {
     return null
   }
 
-  if (Date.now() - job.createdAt > WEB_JOB_TIMEOUT_MS) {
+  // Each job carries its own timeout, scaled by the background worker from
+  // the video's length, so a long video isn't given up on here just because
+  // it needs more time than a short one would.
+  if (Date.now() - job.createdAt > job.timeoutMs) {
     return null
   }
 

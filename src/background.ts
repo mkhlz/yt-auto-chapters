@@ -3,9 +3,12 @@
 // falls back to the other method when the primary one fails.
 
 import {
+  API_TIMEOUT_CEILING_MS,
+  API_TIMEOUT_FLOOR_MS,
   buildChapterPrompt,
   buildWebPrompt,
   CHAPTER_RESPONSE_SCHEMA,
+  computeProcessingTimeoutMs,
   describeChapterResult,
   GEMINI_APP_URL,
   IN_FLIGHT_REQUESTS_KEY,
@@ -16,7 +19,8 @@ import {
   SETTINGS_KEY,
   VIDEO_CHAPTERS_KEY,
   WEB_JOB_KEY,
-  WEB_JOB_TIMEOUT_MS,
+  WEB_JOB_TIMEOUT_CEILING_MS,
+  WEB_JOB_TIMEOUT_FLOOR_MS,
   withSettingDefaults,
   type ChapterMetadata,
   type ChapterSource,
@@ -33,7 +37,6 @@ import {
 } from "~chapters"
 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-const API_TIMEOUT_MS = 5 * 60 * 1000
 
 type GenerationOutcome = {
   chapters: GeminiChapter[]
@@ -161,7 +164,12 @@ const runApi = async (
   }
 
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS)
+  const timeoutMs = computeProcessingTimeoutMs(
+    payload.durationSeconds,
+    API_TIMEOUT_FLOOR_MS,
+    API_TIMEOUT_CEILING_MS
+  )
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
     const response = await fetch(
@@ -220,7 +228,14 @@ const runApi = async (
     }
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error("API request timed out")
+      throw new Error(
+        `API request timed out after ${Math.round(timeoutMs / 60000)} min` +
+          (payload.durationSeconds &&
+          payload.durationSeconds > 60 * 60 &&
+          timeoutMs >= API_TIMEOUT_CEILING_MS
+            ? " (this is a long video; very long films can exceed what a single request can process)"
+            : "")
+      )
     }
 
     throw error
@@ -246,10 +261,16 @@ const runWebNow = async (
   settings: Settings
 ): Promise<GenerationOutcome> => {
   const requestId = crypto.randomUUID()
+  const timeoutMs = computeProcessingTimeoutMs(
+    payload.durationSeconds,
+    WEB_JOB_TIMEOUT_FLOOR_MS,
+    WEB_JOB_TIMEOUT_CEILING_MS
+  )
   const job: WebJob = {
     createdAt: Date.now(),
     prompt: buildWebPrompt({ ...payload, requestId }),
     requestId,
+    timeoutMs,
     videoId: payload.videoId,
     videoUrl: payload.videoUrl
   }
@@ -267,8 +288,13 @@ const runWebNow = async (
 
         webWaiters.set(requestId, waiter)
         timeout = setTimeout(
-          () => reject(new Error("Gemini did not answer in time")),
-          WEB_JOB_TIMEOUT_MS
+          () =>
+            reject(
+              new Error(
+                `Gemini did not answer within ${Math.round(timeoutMs / 60000)} min`
+              )
+            ),
+          timeoutMs
         )
 
         // The #yac- tag tells the Gemini content script this tab is ours.

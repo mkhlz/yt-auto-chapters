@@ -6,6 +6,7 @@ import {
   IN_FLIGHT_REQUESTS_KEY,
   IN_FLIGHT_TTL_MS,
   parseTimestampToSeconds,
+  SAFE_MAX_VIDEO_SECONDS,
   VIDEO_CHAPTERS_KEY,
   type ChapterMetadata,
   type GeminiChapter,
@@ -1874,13 +1875,34 @@ const requestChapters = async (force: boolean) => {
     return
   }
 
+  const durationSeconds = getVideoDurationSeconds()
+
+  // Google's own docs put the ceiling for a normal request at about 3 hours
+  // of video; past that, coverage of the back half gets less reliable rather
+  // than the request failing outright, so this asks first rather than either
+  // blocking it or leaving a weak result unexplained. Skipped on Regenerate:
+  // that already has its own confirmation, and by then the length is no
+  // surprise.
+  if (
+    !force &&
+    durationSeconds !== null &&
+    durationSeconds > SAFE_MAX_VIDEO_SECONDS &&
+    !window.confirm(
+      "This video is over 3 hours long. Gemini can lose track of the back " +
+        "half of very long videos, so chapters near the end may be thin or " +
+        "missing. Generate chapters anyway?"
+    )
+  ) {
+    return
+  }
+
   const title =
     document
       .querySelector<HTMLElement>("ytd-watch-metadata h1")
       ?.textContent?.trim() ?? document.title.replace(/ - YouTube$/, "")
   const message: GenerateChaptersMessage = {
     payload: {
-      durationSeconds: getVideoDurationSeconds(),
+      durationSeconds,
       force,
       title,
       videoId,

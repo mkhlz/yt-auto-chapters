@@ -144,6 +144,38 @@ reader treats it as optional and falls back to the plain label that used to
 be the only thing stored (`source`, still kept for that reason). Hovering
 the sidebar's title shows this as a readable line (method, model, when).
 
+## Long videos (films, documentaries, lectures)
+
+Most videos comfortably fit within what one request can process. The one
+real limit worth knowing about, straight from Google's own video-
+understanding docs: **models with a 1M-token context window can process
+video up to about 3 hours long**, at the default resolution setting (which
+for video is already the setting that maximizes this — there's no extra
+configuration needed to reach it). Past that, the model doesn't error out,
+but it can lose track of the back half of the video, so chapters near the
+end get thin or unreliable rather than the request failing outright.
+
+What this extension does about it:
+
+- **A heads-up, not a block.** Clicking Generate Chapters on a video longer
+  than 3 hours shows a confirmation explaining this, rather than silently
+  producing weak chapters near the end or silently refusing. Say yes and it
+  proceeds normally.
+- **Timeouts scale with the video**, instead of a fixed one that could cut
+  off a legitimately long-running request for a multi-hour film before
+  Gemini finishes (`computeProcessingTimeoutMs` in `src/chapters.ts`, used by
+  both methods). A short clip still fails fast if something's actually
+  wrong; a 3-hour film gets real headroom.
+- **The free API tier has its own daily cap** independent of any single
+  video's length: about 8 hours of video processing per day. Generating
+  chapters for several long videos back to back on a free key can hit this;
+  it isn't something this extension can see coming or work around, only
+  surface as whatever error the API returns for it.
+
+None of this applies to the free **Gemini web** method's own model choice or
+limits, which aren't something this extension can inspect — whatever
+gemini.google.com can handle for a pasted video link is what you get there.
+
 ## Known interactions with other extensions
 
 - **Videos that already have real YouTube chapters.** Detected before
