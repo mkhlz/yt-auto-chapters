@@ -401,8 +401,10 @@ const injectButtonStyles = () => {
     /* Overlay chapter sidebar inside the player. */
     #${OVERLAY_ID} {
       position: absolute;
-      top: 12px;
-      right: 12px;
+      /* Below and in line with the chapters button in the top-left corner,
+         rather than the opposite corner from it. */
+      top: 56px;
+      left: 10px;
       bottom: 64px;
       z-index: 65;
       display: flex;

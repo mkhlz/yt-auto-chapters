@@ -238,6 +238,7 @@ const runWebNow = async (
   await chrome.storage.local.set({ [WEB_JOB_KEY]: job })
 
   let tabId: number | null = null
+  let windowId: number | null = null
   let timeout: ReturnType<typeof setTimeout> | undefined
 
   try {
@@ -252,10 +253,20 @@ const runWebNow = async (
         )
 
         // The #yac- tag tells the Gemini content script this tab is ours.
-        chrome.tabs
-          .create({ active: false, url: `${GEMINI_APP_URL}#yac-${requestId}` })
-          .then((tab) => {
-            tabId = tab.id ?? null
+        // A separate, minimized window instead of a tab in the current one:
+        // Gemini never appears in the tab strip or steals focus while it
+        // works. (Chrome briefly touches the taskbar creating any new
+        // window, minimized or not; there is no way around that from an
+        // extension.)
+        chrome.windows
+          .create({
+            focused: false,
+            state: "minimized",
+            url: `${GEMINI_APP_URL}#yac-${requestId}`
+          })
+          .then((win) => {
+            windowId = win.id ?? null
+            tabId = win.tabs?.[0]?.id ?? null
             waiter.tabId = tabId
           })
           .catch((error) =>
@@ -268,9 +279,9 @@ const runWebNow = async (
       throw new Error(result.error)
     }
 
-    // Success: the chat is saved in the Gemini account, so the tab can go.
-    if (settings.closeWebTab && tabId !== null) {
-      await chrome.tabs.remove(tabId).catch(() => undefined)
+    // Success: the chat is saved in the Gemini account, so the window can go.
+    if (settings.closeWebTab && windowId !== null) {
+      await chrome.windows.remove(windowId).catch(() => undefined)
     }
 
     return {
@@ -278,9 +289,17 @@ const runWebNow = async (
       source: "Gemini web (saved in your Gemini chats)",
       summary: result.summary
     }
+  } catch (error) {
+    // On failure, bring the window back so the user can see what went wrong
+    // (for example a sign-in page) instead of it staying minimized forever.
+    if (windowId !== null) {
+      await chrome.windows
+        .update(windowId, { focused: true, state: "normal" })
+        .catch(() => undefined)
+    }
+
+    throw error
   } finally {
-    // On failure the tab stays open so the user can see what went wrong
-    // (for example a sign-in page).
     clearTimeout(timeout)
     webWaiters.delete(requestId)
 
