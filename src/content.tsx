@@ -1,11 +1,13 @@
 import type { PlasmoCSConfig } from "plasmo"
 
 import {
+  describeChapterResult,
   extractYoutubeVideoId,
   IN_FLIGHT_REQUESTS_KEY,
   IN_FLIGHT_TTL_MS,
   parseTimestampToSeconds,
   VIDEO_CHAPTERS_KEY,
+  type ChapterMetadata,
   type GeminiChapter,
   type GenerateChaptersMessage,
   type GenerateChaptersResponse,
@@ -1911,11 +1913,30 @@ const requestChapters = async (force: boolean) => {
   }
 }
 
+// A fuller line for the sidebar title's hover tooltip: method and model,
+// when it was generated, and whether it came from the fallback method.
+// Gracefully falls back to the plain label for results cached before
+// metadata existed.
+const describeChapterResultForTooltip = (
+  metadata: ChapterMetadata | undefined,
+  legacySource: string
+) => {
+  const label = describeChapterResult(metadata, legacySource)
+
+  if (!metadata) {
+    return label
+  }
+
+  return `${label} · generated ${new Date(metadata.generatedAt).toLocaleString()}`
+}
+
 const createOverlay = (
   chapters: ResolvedGeminiChapter[],
   summary: string,
-  source: string
+  metadata: ChapterMetadata | undefined,
+  legacySource: string
 ) => {
+  const source = describeChapterResultForTooltip(metadata, legacySource)
   const overlay = document.createElement("div")
   const header = document.createElement("div")
   const title = document.createElement("h2")
@@ -2014,7 +2035,8 @@ const createOverlayButton = () => {
 const mountOverlay = (
   chapters: ResolvedGeminiChapter[],
   summary: string,
-  source: string,
+  metadata: ChapterMetadata | undefined,
+  legacySource: string,
   capturedAt: string,
   videoId: string
 ) => {
@@ -2031,7 +2053,7 @@ const mountOverlay = (
     existing.dataset.capturedAt !== capturedAt ||
     existing.dataset.videoId !== videoId
   ) {
-    const overlay = createOverlay(chapters, summary, source)
+    const overlay = createOverlay(chapters, summary, metadata, legacySource)
 
     overlay.dataset.capturedAt = capturedAt
     overlay.dataset.videoId = videoId
@@ -2307,6 +2329,7 @@ const mountGeneratedChapterPanel = async () => {
   mountOverlay(
     resolvedChapters,
     chapterResult.summary,
+    chapterResult.metadata,
     chapterResult.source ?? "",
     capturedAt,
     videoId

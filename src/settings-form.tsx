@@ -19,11 +19,14 @@ const button =
 
 // Shown before the key has ever been checked, so there's a real dropdown to
 // pick from immediately. "Test key and list models" replaces this with
-// whatever the key can actually use, which is the authoritative list.
+// whatever the key can actually use, which is the authoritative list — model
+// names move on faster than this list will be kept in sync, so treat this
+// one as a reasonable starting point rather than the current truth.
 const CURATED_MODELS: { displayName: string; name: string }[] = [
-  { displayName: "Gemini 2.5 Flash — default, fast and cheap", name: "gemini-2.5-flash" },
-  { displayName: "Gemini 2.5 Flash-Lite — fastest, cheapest", name: "gemini-2.5-flash-lite" },
-  { displayName: "Gemini 2.5 Pro — most capable, slower and pricier", name: "gemini-2.5-pro" }
+  { displayName: "Gemini 3.8 Flash — newest, most capable Flash", name: "gemini-3.8-flash" },
+  { displayName: "Gemini 2.5 Pro — most capable overall, slower and pricier", name: "gemini-2.5-pro" },
+  { displayName: "Gemini 2.5 Flash — default here, fast and cheap", name: "gemini-2.5-flash" },
+  { displayName: "Gemini 2.5 Flash-Lite — fastest, cheapest", name: "gemini-2.5-flash-lite" }
 ]
 
 const CUSTOM_MODEL_VALUE = "__custom__"

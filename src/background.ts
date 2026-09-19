@@ -6,16 +6,19 @@ import {
   buildChapterPrompt,
   buildWebPrompt,
   CHAPTER_RESPONSE_SCHEMA,
+  describeChapterResult,
   GEMINI_APP_URL,
   IN_FLIGHT_REQUESTS_KEY,
   IN_FLIGHT_TTL_MS,
   MAX_STORED_RESULTS,
   normalizeGeminiChapters,
+  PROMPT_VERSION,
   SETTINGS_KEY,
   VIDEO_CHAPTERS_KEY,
   WEB_JOB_KEY,
   WEB_JOB_TIMEOUT_MS,
   withSettingDefaults,
+  type ChapterMetadata,
   type ChapterSource,
   type GeminiChapter,
   type GenerateChaptersMessage,
@@ -34,7 +37,9 @@ const API_TIMEOUT_MS = 5 * 60 * 1000
 
 type GenerationOutcome = {
   chapters: GeminiChapter[]
-  source: string
+  method: ChapterSource
+  // Only set for method "api".
+  model?: string
   summary: string
 }
 
@@ -88,17 +93,30 @@ const getStoredResults = async () => {
 }
 
 const storeResult = async (
-  videoId: string,
-  videoUrl: string,
-  outcome: GenerationOutcome
+  payload: GenerateChaptersMessage["payload"],
+  outcome: GenerationOutcome,
+  usedFallback: boolean
 ) => {
+  const { videoId, videoUrl } = payload
   const results = await getStoredResults()
+  const generatedAt = Date.now()
+  const metadata: ChapterMetadata = {
+    extensionVersion: chrome.runtime.getManifest().version,
+    generatedAt,
+    method: outcome.method,
+    model: outcome.model,
+    promptVersion: PROMPT_VERSION,
+    usedFallback,
+    videoDurationSeconds: payload.durationSeconds,
+    videoTitle: payload.title
+  }
 
   results[videoId] = {
-    capturedAt: Date.now(),
+    capturedAt: generatedAt,
     chapters: outcome.chapters,
+    metadata,
     requestId: crypto.randomUUID(),
-    source: outcome.source,
+    source: describeChapterResult(metadata),
     summary: outcome.summary,
     videoId,
     videoUrl
@@ -196,7 +214,8 @@ const runApi = async (
 
     return {
       chapters: normalizeGeminiChapters(parsed.chapters),
-      source: `Gemini API (${settings.model})`,
+      method: "api",
+      model: settings.model,
       summary: typeof parsed.summary === "string" ? parsed.summary : ""
     }
   } catch (error) {
@@ -286,7 +305,7 @@ const runWebNow = async (
 
     return {
       chapters: result.chapters,
-      source: "Gemini web (saved in your Gemini chats)",
+      method: "web",
       summary: result.summary
     }
   } catch (error) {
@@ -377,7 +396,7 @@ const generate = async (
             ? await runApi(payload, settings)
             : await runWeb(payload, settings)
 
-        await storeResult(videoId, videoUrl, outcome)
+        await storeResult(payload, outcome, method !== settings.primary)
 
         return { chapterCount: outcome.chapters.length, ok: true }
       } catch (error) {

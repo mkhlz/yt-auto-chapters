@@ -91,6 +91,59 @@ underlying element hasn't actually changed. There's a regression test
 (`tests/extension.spec.ts`) that fires a burst of unrelated mutations with
 the mouse held still, specifically so this can't quietly come back.
 
+## Caching, so a video already done never costs another request
+
+Generating chapters costs a Gemini request either way (an API call, or a
+chat in your Gemini web history), so revisiting a video shouldn't ever
+trigger a second one. It doesn't: `generate()` in `src/background.ts` checks
+`chrome.storage.local` for that video's `videoId` before doing anything else,
+and returns the cached result immediately if one exists. The content script
+never even shows a "Generate Chapters" button for a video that already has a
+cached result — it shows "Show chapters" instead, which just toggles the
+panel, no network involved. The only way to spend a request on a video
+that's already been done is the sidebar's explicit **Regenerate** button.
+
+**Where it lives:** `chrome.storage.local`, under the key `videoId`. This is
+the standard place for a browser extension to keep its own persistent data:
+
+- It's written to disk, not memory, so it survives closing the browser,
+  restarting the computer, or coming back ten days later — there's no
+  expiry.
+- It's private to this extension. No web page, and no other extension, can
+  read or write it.
+- It only goes away if you clear it yourself (the Clear button in the
+  extension's settings), if you clear this extension's site data from the
+  browser's own settings, or if you uninstall the extension.
+- It's capped at the newest 500 videos (`MAX_STORED_RESULTS` in
+  `src/chapters.ts`) so it can't grow without bound; the oldest ones are
+  dropped first once you're past that.
+
+**What's stored with each result** (`ChapterMetadata` in `src/chapters.ts`),
+so a cached result from weeks ago can be told apart from what generating it
+today would actually produce:
+
+- `method` — `"api"` or `"web"`, whichever one actually produced this result
+  (which can differ from your current primary setting, if fallback kicked
+  in that time).
+- `model` — the exact model id, for API-method results (the web method's
+  effective model isn't something the page exposes).
+- `usedFallback` — true if the configured primary failed for this request
+  and the other method produced it instead.
+- `generatedAt` — when, as a real timestamp (`capturedAt` is kept too, for
+  older code paths, and is the same value).
+- `promptVersion` — a number bumped every time the prompt materially
+  changes (a new rule, the English-only change, a different response
+  shape), so old chapters can be recognized as coming from an older prompt
+  without needing to remember dates.
+- `extensionVersion` — this build's version, useful if a quality issue turns
+  out to be version-specific.
+- `videoTitle` and `videoDurationSeconds` — captured at generation time.
+
+Results from before this existed just don't have a `metadata` field — every
+reader treats it as optional and falls back to the plain label that used to
+be the only thing stored (`source`, still kept for that reason). Hovering
+the sidebar's title shows this as a readable line (method, model, when).
+
 ## Known interactions with other extensions
 
 - **Videos that already have real YouTube chapters.** Detected before

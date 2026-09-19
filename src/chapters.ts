@@ -15,6 +15,15 @@ export const MAX_STORED_RESULTS = 500
 // How long the web tab gets to submit, answer and be read back.
 export const WEB_JOB_TIMEOUT_MS = 4 * 60 * 1000
 
+// Bump whenever chapterRules/buildChapterPrompt/buildWebPrompt changes in a
+// way that would affect existing output (a new rule, a language change, a
+// different response shape). Stored with every result, so a stale-looking
+// cached video can be told apart from "this is just what the current prompt
+// produces" without having to remember dates.
+//   1 - original prompt, chapter language matched the video's own language
+//   2 - chapters and summary always in English, regardless of video language
+export const PROMPT_VERSION = 2
+
 // A request older than this is treated as dead (worker killed, tab closed).
 export const IN_FLIGHT_TTL_MS = 10 * 60 * 1000
 
@@ -26,15 +35,66 @@ export type GeminiChapter = {
 
 export type ChapterSource = "api" | "web"
 
+// Everything about how a result was produced, kept alongside it so a cached
+// result from weeks ago can be told apart from what generating it again
+// today would actually produce (a different model, a fixed prompt bug, the
+// fallback method kicking in, and so on). Optional throughout: results
+// cached before this existed have none of it, and every reader has to cope
+// with that rather than assume it's always present.
+export type ChapterMetadata = {
+  // The extension's own version (manifest "version"), e.g. "0.1.0".
+  extensionVersion: string
+  generatedAt: number
+  // "api" or "web", whichever actually produced this result.
+  method: ChapterSource
+  // Set only for method "api". The web method's effective model is whatever
+  // Gemini's own web app had selected at the time, which isn't observable.
+  model?: string
+  promptVersion: number
+  // True when this came from the fallback method because the configured
+  // primary failed for this request.
+  usedFallback: boolean
+  videoDurationSeconds: number | null
+  videoTitle: string
+}
+
 export type GeminiVideoChapterResult = {
   capturedAt: number
   chapters: GeminiChapter[]
-  // Human readable, e.g. "Gemini API (gemini-2.5-flash)"
-  source?: string
+  metadata?: ChapterMetadata
   requestId: string
+  // Short human-readable label derived from metadata, e.g.
+  // "Gemini API (gemini-2.5-flash)". Kept even though metadata now carries
+  // the same information structured, since this is what's already shown in
+  // the sidebar and popup.
+  source?: string
   summary: string
   videoId: string
   videoUrl: string
+}
+
+// A one-line description of a result, from its metadata when present
+// (results cached before metadata existed have none, so this also takes the
+// old free-text `source` string as a fallback for those).
+export const describeChapterResult = (
+  metadata: ChapterMetadata | undefined,
+  legacySource?: string
+) => {
+  if (!metadata) {
+    return legacySource ?? "Unknown source"
+  }
+
+  const parts = [
+    metadata.method === "api"
+      ? `Gemini API${metadata.model ? ` (${metadata.model})` : ""}`
+      : "Gemini web"
+  ]
+
+  if (metadata.usedFallback) {
+    parts.push("fallback")
+  }
+
+  return parts.join(", ")
 }
 
 export type StoredGeminiChapterResults = Record<
