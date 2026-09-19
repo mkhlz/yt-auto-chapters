@@ -452,6 +452,15 @@ const injectButtonStyles = () => {
       color: #fff;
     }
 
+    /* Summary and the chapter list scroll together in here; only the header
+       above stays fixed. */
+    #${OVERLAY_ID} .yac-overlay-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
     #${OVERLAY_ID} .yac-overlay-summary {
       margin: 0;
       padding: 10px 16px;
@@ -461,10 +470,7 @@ const injectButtonStyles = () => {
     }
 
     #${OVERLAY_ID} .yac-overlay-list {
-      flex: 1 1 auto;
-      overflow-y: auto;
       padding: 6px;
-      overscroll-behavior: contain;
     }
 
     #${OVERLAY_ID} .yac-overlay-item {
@@ -1690,20 +1696,27 @@ const isolateFromPlayer = (element: HTMLElement) => {
   }
 }
 
-// Scroll only the sidebar list. scrollIntoView would also scroll the page
-// when the player is off screen.
+// Scroll only the sidebar's own scroll area (summary + list together).
+// scrollIntoView would also scroll the page when the player is off screen,
+// and getBoundingClientRect deltas work regardless of the offsetParent
+// chain between the item and the scroll area.
 const scrollOverlayListTo = (item: HTMLElement) => {
-  const list = item.closest<HTMLElement>(".yac-overlay-list")
+  const scrollArea = item.closest<HTMLElement>(".yac-overlay-body")
 
-  if (!list) {
+  if (!scrollArea) {
     return
   }
 
-  const itemTop = item.offsetTop - list.offsetTop
-  const itemBottom = itemTop + item.offsetHeight
+  const itemRect = item.getBoundingClientRect()
+  const areaRect = scrollArea.getBoundingClientRect()
+  const itemTop = itemRect.top - areaRect.top + scrollArea.scrollTop
+  const itemBottom = itemTop + itemRect.height
 
-  if (itemTop < list.scrollTop || itemBottom > list.scrollTop + list.clientHeight) {
-    list.scrollTop = itemTop - list.clientHeight / 2 + item.offsetHeight / 2
+  if (
+    itemTop < scrollArea.scrollTop ||
+    itemBottom > scrollArea.scrollTop + scrollArea.clientHeight
+  ) {
+    scrollArea.scrollTop = itemTop - scrollArea.clientHeight / 2 + itemRect.height / 2
   }
 }
 
@@ -1788,6 +1801,10 @@ const createOverlay = (
   const title = document.createElement("h2")
   const regenerate = document.createElement("button")
   const close = document.createElement("button")
+  // Summary and the chapter list scroll together as one area, so a long
+  // summary doesn't eat most of the panel and leave barely any room to see
+  // chapters. Only the header (title, Regenerate, Close) stays pinned.
+  const body = document.createElement("div")
   const list = document.createElement("div")
 
   overlay.id = OVERLAY_ID
@@ -1798,6 +1815,7 @@ const createOverlay = (
   title.className = "yac-overlay-title"
   title.textContent = `Chapters (${chapters.length})`
   title.title = source
+  body.className = "yac-overlay-body"
   list.className = "yac-overlay-list"
 
   regenerate.type = "button"
@@ -1823,7 +1841,7 @@ const createOverlay = (
 
     summaryElement.className = "yac-overlay-summary"
     summaryElement.textContent = summary
-    overlay.append(summaryElement)
+    body.append(summaryElement)
   }
 
   for (const chapter of chapters) {
@@ -1843,7 +1861,8 @@ const createOverlay = (
     list.append(item)
   }
 
-  overlay.append(list)
+  body.append(list)
+  overlay.append(body)
   isolateFromPlayer(overlay)
 
   return overlay
