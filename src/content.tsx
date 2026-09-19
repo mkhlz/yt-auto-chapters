@@ -1,21 +1,25 @@
 import type { PlasmoCSConfig } from "plasmo"
 
 import {
-  ACTIVE_GEMINI_SUMMARY_KEY,
-  buildGeminiPrompt,
   extractYoutubeVideoId,
-  GEMINI_VIDEO_CHAPTERS_KEY,
-  PENDING_GEMINI_SUMMARY_KEY,
+  IN_FLIGHT_REQUESTS_KEY,
+  IN_FLIGHT_TTL_MS,
+  parseTimestampToSeconds,
+  VIDEO_CHAPTERS_KEY,
   type GeminiChapter,
-  type PendingGeminiSummaryRequest,
+  type GenerateChaptersMessage,
+  type GenerateChaptersResponse,
+  type InFlightRequests,
   type StoredGeminiChapterResults
-} from "~gemini-workflow"
+} from "~chapters"
 
 export const config: PlasmoCSConfig = {
-  matches: ["https://www.youtube.com/*", "https://gemini.google.com/*"]
+  matches: ["https://www.youtube.com/*"]
 }
 
-const GEMINI_REQUEST_TTL_MS = 15 * 60 * 1000
+const HOVER_LABEL_ID = "yac-hover-label"
+const OVERLAY_ID = "yac-overlay"
+const OVERLAY_BUTTON_ID = "yac-overlay-button"
 const SUMMARY_BUTTON_HOST_ID = "plasmo-summarize-youtube-host"
 const SUMMARY_BUTTON_ID = "plasmo-summarize-youtube-button"
 const CHAPTER_PANEL_HOST_ID = "plasmo-summarize-youtube-chapters-host"
@@ -28,15 +32,16 @@ const SUMMARY_BUTTON_STYLE_ID = "plasmo-summarize-youtube-style"
 const URL_CHANGE_EVENT = "plasmo:urlchange"
 
 let buttonResetTimeout: number | null = null
-let geminiCaptureScheduled = false
-let geminiCaptureInFlight = false
-let geminiAttemptScheduled = false
-let geminiAttemptInFlight = false
 let historyListenersInstalled = false
+let keyboardShortcutInstalled = false
 let mutationObserverInstalled = false
-let lastHandledGeminiRequest = 0
 let youtubeRefreshScheduled = false
 let generatedChapterPanelOpen = false
+let overlayOpen = false
+// Chapter under the mouse while hovering the seek bar, or null when not hovering.
+let hoveredChapterTitle: string | null = null
+let hoverLabelFrame: number | null = null
+let isHoveringProgressBar = false
 let generatedChapterMountSequence = 0
 let generatedChapterSync: {
   callback: () => void
@@ -53,10 +58,6 @@ let generatedChapterTooltipSync: MutationObserver | null = null
 const isYoutubeWatchPage = () =>
   window.location.hostname === "www.youtube.com" &&
   window.location.pathname === "/watch"
-
-const isGeminiPage = () => window.location.hostname === "gemini.google.com"
-
-const createGeminiRequestId = () => crypto.randomUUID()
 
 const getCurrentYoutubeVideoId = () =>
   extractYoutubeVideoId(window.location.href)
@@ -367,6 +368,145 @@ const injectButtonStyles = () => {
     html[dark] #${CHAPTER_PANEL_HOST_ID} .plasmo-ai-native-chapter-title {
       color: #f1f1f1;
     }
+
+    /* Chapter name on the seek bar preview. Our own element, positioned from
+       the mouse, so YouTube re-rendering its tooltip cannot wipe it. */
+    #${HOVER_LABEL_ID} {
+      position: absolute;
+      z-index: 70;
+      max-width: 320px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(15, 15, 15, 0.9);
+      color: #fff;
+      font: 500 13px/1.3 "Roboto", "Arial", sans-serif;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      transform: translate(-50%, -100%);
+    }
+
+    #${HOVER_LABEL_ID}[hidden] {
+      display: none;
+    }
+
+    /* Overlay chapter sidebar inside the player. */
+    #${OVERLAY_ID} {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      bottom: 64px;
+      z-index: 65;
+      display: flex;
+      flex-direction: column;
+      width: min(340px, 45%);
+      border-radius: 12px;
+      background: rgba(15, 15, 15, 0.86);
+      backdrop-filter: blur(8px);
+      color: #f1f1f1;
+      font-family: "Roboto", "Arial", sans-serif;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+    }
+
+    #${OVERLAY_ID}[hidden] {
+      display: none;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 12px 8px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    #${OVERLAY_ID} .yac-overlay-title {
+      flex: 1 1 auto;
+      margin: 0;
+      font: 600 16px/1.2 "Roboto", "Arial", sans-serif;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-action {
+      border: 0;
+      border-radius: 6px;
+      padding: 6px 8px;
+      background: transparent;
+      color: #aaa;
+      font: 500 12px/1 "Roboto", "Arial", sans-serif;
+      cursor: pointer;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-action:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-summary {
+      margin: 0;
+      padding: 10px 16px;
+      color: #bbb;
+      font: 400 13px/1.45 "Roboto", "Arial", sans-serif;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    #${OVERLAY_ID} .yac-overlay-list {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 6px;
+      overscroll-behavior: contain;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-item {
+      display: grid;
+      grid-template-columns: 64px 1fr;
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+      padding: 9px 10px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-item:hover {
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    #${OVERLAY_ID} .yac-overlay-item[data-active="true"] {
+      background: rgba(255, 0, 51, 0.22);
+    }
+
+    #${OVERLAY_ID} .yac-overlay-time {
+      color: #3ea6ff;
+      font: 500 13px/1.3 "Roboto", "Arial", sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #${OVERLAY_ID} .yac-overlay-item-title {
+      font: 400 14px/1.35 "Roboto", "Arial", sans-serif;
+    }
+
+    #${OVERLAY_BUTTON_ID} {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+    }
+
+    #${OVERLAY_BUTTON_ID} svg {
+      width: 24px;
+      height: 24px;
+    }
+
+    #${OVERLAY_BUTTON_ID}[aria-pressed="true"] svg {
+      fill: #ff4e45;
+    }
   `
 
   document.head.append(style)
@@ -398,14 +538,17 @@ const isExtensionManagedNode = (node: Node | null) => {
     element.id === CHAPTER_PANEL_HOST_ID ||
     element.id === CHAPTER_TOGGLE_HOST_ID ||
     element.id === CHAPTER_TIMELINE_ID ||
-    element.id === SUMMARY_BUTTON_STYLE_ID
+    element.id === SUMMARY_BUTTON_STYLE_ID ||
+    element.id === HOVER_LABEL_ID ||
+    element.id === OVERLAY_ID ||
+    element.id === OVERLAY_BUTTON_ID
   ) {
     return true
   }
 
   return Boolean(
     element.closest(
-      `#${SUMMARY_BUTTON_HOST_ID}, #${CHAPTER_PANEL_HOST_ID}, #${CHAPTER_TOGGLE_HOST_ID}, #${CHAPTER_TIMELINE_ID}, #${SUMMARY_BUTTON_STYLE_ID}`
+      `#${SUMMARY_BUTTON_HOST_ID}, #${CHAPTER_PANEL_HOST_ID}, #${CHAPTER_TOGGLE_HOST_ID}, #${CHAPTER_TIMELINE_ID}, #${SUMMARY_BUTTON_STYLE_ID}, #${HOVER_LABEL_ID}, #${OVERLAY_ID}, #${OVERLAY_BUTTON_ID}`
     )
   )
 }
@@ -469,37 +612,42 @@ const syncSummaryButtonState = async () => {
     return
   }
 
-  const [pendingRequest, activeRequest, storedResults] = await Promise.all([
-    getLocalStorageValue<PendingGeminiSummaryRequest>(
-      PENDING_GEMINI_SUMMARY_KEY
-    ),
-    getLocalStorageValue<PendingGeminiSummaryRequest>(
-      ACTIVE_GEMINI_SUMMARY_KEY
-    ),
-    getLocalStorageValue<StoredGeminiChapterResults>(GEMINI_VIDEO_CHAPTERS_KEY)
+  const [inFlight, storedResults] = await Promise.all([
+    getLocalStorageValue<InFlightRequests>(IN_FLIGHT_REQUESTS_KEY),
+    getLocalStorageValue<StoredGeminiChapterResults>(VIDEO_CHAPTERS_KEY)
   ])
+
+  if (isRequestInFlight(inFlight, videoId)) {
+    updateSummaryButton("Generating chapters...", "busy", true)
+
+    return
+  }
 
   const chapterResult = storedResults?.[videoId]
 
   if (chapterResult && chapterResult.chapters.length > 0) {
-    updateSummaryButton("Chapters generated", "success", true)
-
-    return
-  }
-
-  if (activeRequest?.videoId === videoId) {
-    updateSummaryButton("Generating chapters...", "busy", true)
-
-    return
-  }
-
-  if (pendingRequest?.videoId === videoId) {
-    updateSummaryButton("Generating chapters...", "busy", true)
+    // Ready: the button now toggles the chapter list under the video.
+    updateSummaryButton(
+      generatedChapterPanelOpen ? "Hide chapters" : "Show chapters",
+      "success",
+      false
+    )
 
     return
   }
 
   updateSummaryButton("Generate Chapters", "idle", false)
+}
+
+const isRequestInFlight = (
+  inFlight: InFlightRequests | undefined,
+  videoId: string
+) => {
+  const startedAt = inFlight?.[videoId]
+
+  return (
+    typeof startedAt === "number" && Date.now() - startedAt < IN_FLIGHT_TTL_MS
+  )
 }
 
 const scheduleButtonReset = () => {
@@ -510,25 +658,6 @@ const scheduleButtonReset = () => {
   buttonResetTimeout = window.setTimeout(() => {
     void syncSummaryButtonState()
   }, 2200)
-}
-
-const copyTextToClipboard = async (value: string) => {
-  try {
-    await navigator.clipboard.writeText(value)
-
-    return
-  } catch {
-    const helper = document.createElement("textarea")
-
-    helper.value = value
-    helper.setAttribute("readonly", "true")
-    helper.style.position = "fixed"
-    helper.style.opacity = "0"
-    document.body.append(helper)
-    helper.select()
-    document.execCommand("copy")
-    helper.remove()
-  }
 }
 
 const sendMessage = <TResponse,>(message: unknown) =>
@@ -557,19 +686,6 @@ const getLocalStorageValue = <TValue,>(key: string) =>
     })
   })
 
-const removeLocalStorageValue = (key: string) =>
-  new Promise<void>((resolve, reject) => {
-    chrome.storage.local.remove(key, () => {
-      if (chrome.runtime.lastError) {
-        reject(new Error(chrome.runtime.lastError.message))
-
-        return
-      }
-
-      resolve()
-    })
-  })
-
 const setLocalStorageValue = <TValue,>(key: string, value: TValue) =>
   new Promise<void>((resolve, reject) => {
     chrome.storage.local.set({ [key]: value }, () => {
@@ -582,201 +698,6 @@ const setLocalStorageValue = <TValue,>(key: string, value: TValue) =>
       resolve()
     })
   })
-
-const parseTimestampToSeconds = (value: string) => {
-  const parts = value
-    .trim()
-    .split(":")
-    .map((part) => Number(part))
-
-  if (
-    parts.length < 2 ||
-    parts.length > 3 ||
-    parts.some((part) => Number.isNaN(part) || part < 0)
-  ) {
-    return null
-  }
-
-  if (parts.length === 2) {
-    const [minutes, seconds] = parts
-
-    if (seconds >= 60) {
-      return null
-    }
-
-    return minutes * 60 + seconds
-  }
-
-  const [hours, minutes, seconds] = parts
-
-  if (minutes >= 60 || seconds >= 60) {
-    return null
-  }
-
-  return hours * 3600 + minutes * 60 + seconds
-}
-
-const formatTimestamp = (totalSeconds: number) => {
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-  }
-
-  return `${minutes}:${String(seconds).padStart(2, "0")}`
-}
-
-const normalizeTimestamp = (value: string) => {
-  const totalSeconds = parseTimestampToSeconds(value)
-
-  if (totalSeconds === null) {
-    return null
-  }
-
-  return formatTimestamp(totalSeconds)
-}
-
-const normalizeGeminiChapters = (value: unknown): GeminiChapter[] => {
-  if (!Array.isArray(value)) {
-    return []
-  }
-
-  const chaptersByStart = new Map<number, GeminiChapter>()
-
-  for (const entry of value) {
-    if (!entry || typeof entry !== "object") {
-      continue
-    }
-
-    const rawChapter = entry as {
-      end?: unknown
-      start?: unknown
-      title?: unknown
-    }
-    const title =
-      typeof rawChapter.title === "string" ? rawChapter.title.trim() : ""
-    const start =
-      typeof rawChapter.start === "string"
-        ? normalizeTimestamp(rawChapter.start)
-        : null
-
-    if (!title || !start) {
-      continue
-    }
-
-    const startSeconds = parseTimestampToSeconds(start)
-
-    if (startSeconds === null) {
-      continue
-    }
-
-    const normalizedChapter: GeminiChapter = { start, title }
-
-    if (typeof rawChapter.end === "string") {
-      const end = normalizeTimestamp(rawChapter.end)
-      const endSeconds = end ? parseTimestampToSeconds(end) : null
-
-      if (end && endSeconds !== null && endSeconds > startSeconds) {
-        normalizedChapter.end = end
-      }
-    }
-
-    chaptersByStart.set(startSeconds, normalizedChapter)
-  }
-
-  return Array.from(chaptersByStart.entries())
-    .sort(([leftSeconds], [rightSeconds]) => leftSeconds - rightSeconds)
-    .map(([, chapter]) => chapter)
-}
-
-const extractJsonCandidates = (text: string) => {
-  const matches: string[] = []
-  const trimmedText = text.trim()
-
-  if (trimmedText.startsWith("{") && trimmedText.endsWith("}")) {
-    matches.push(trimmedText)
-  }
-
-  for (const match of text.matchAll(/```json\s*([\s\S]*?)```/gi)) {
-    const candidate = match[1]?.trim()
-
-    if (candidate) {
-      matches.push(candidate)
-    }
-  }
-
-  return matches
-}
-
-const parseChapterPayloadFromText = (text: string, requestId: string) => {
-  for (const candidate of extractJsonCandidates(text)) {
-    try {
-      const parsed = JSON.parse(candidate) as {
-        chapters?: unknown
-        requestId?: unknown
-      }
-
-      if (parsed.requestId !== requestId) {
-        continue
-      }
-
-      return {
-        chapters: normalizeGeminiChapters(parsed.chapters)
-      }
-    } catch {
-      continue
-    }
-  }
-
-  return null
-}
-
-const extractOverviewFromText = (text: string) => {
-  const match = text
-    .replace(/\r\n/g, "\n")
-    .match(/OVERVIEW:\s*([\s\S]*?)\n\s*CHAPTERS_JSON:/i)
-
-  return match?.[1]?.trim() ?? ""
-}
-
-const extractGeminiChapterResult = (requestId: string) => {
-  for (const element of Array.from(document.querySelectorAll("pre, code"))) {
-    const candidateText = element.textContent?.trim()
-
-    if (!candidateText) {
-      continue
-    }
-
-    const payload = parseChapterPayloadFromText(candidateText, requestId)
-
-    if (!payload) {
-      continue
-    }
-
-    const responseContainer = element.closest(
-      "message-content, [data-message-author-role='model'], [data-response-id], .conversation-turn, .model-response-text"
-    ) as HTMLElement | null
-
-    return {
-      chapters: payload.chapters,
-      summary: extractOverviewFromText(responseContainer?.innerText ?? "")
-    }
-  }
-
-  const bodyText = document.body?.innerText ?? ""
-  const payload = parseChapterPayloadFromText(bodyText, requestId)
-
-  if (!payload) {
-    return null
-  }
-
-  return {
-    chapters: payload.chapters,
-    summary: extractOverviewFromText(bodyText)
-  }
-}
 
 const hasDescriptionTimestampLinks = () => {
   const description = document.querySelector(
@@ -1001,6 +922,8 @@ const removeGeneratedChapterUi = () => {
   document.getElementById(CHAPTER_PANEL_HOST_ID)?.remove()
   document.getElementById(CHAPTER_TOGGLE_HOST_ID)?.remove()
   document.getElementById(CHAPTER_TIMELINE_ID)?.remove()
+  removeOverlay()
+  setGeneratedTimelineTooltipTitle("")
 
   restoreGeneratedTimelineBaseSegments()
 
@@ -1079,20 +1002,115 @@ const setGeneratedChapterPanelVisibility = (isOpen: boolean) => {
   }
 }
 
-const setGeneratedTimelineTooltipTitle = (title: string) => {
-  const tooltipPillTitle = document.querySelector<HTMLElement>(
-    ".ytp-tooltip-progress-bar-pill-title"
-  )
-  const tooltipTitle = document.querySelector<HTMLElement>(
-    ".ytp-tooltip-title span"
-  )
+// The upstream extension wrote the chapter name into YouTube's own tooltip
+// nodes. Depending on the player build those nodes are hidden or missing, and
+// YouTube rewrites them on its own schedule, so the name flickered and
+// vanished once the mouse stopped. Instead we own a label element and keep it
+// pinned above YouTube's preview tooltip on every animation frame while the
+// seek bar is hovered.
+const getHoverLabel = (player: HTMLElement) => {
+  let label = document.getElementById(HOVER_LABEL_ID)
 
-  if (tooltipPillTitle) {
-    tooltipPillTitle.textContent = title
+  if (!label) {
+    label = document.createElement("div")
+    label.id = HOVER_LABEL_ID
+    label.hidden = true
   }
 
-  if (tooltipTitle) {
-    tooltipTitle.textContent = title
+  if (label.parentElement !== player) {
+    player.append(label)
+  }
+
+  return label
+}
+
+const findVisiblePreviewTooltip = (player: HTMLElement) => {
+  for (const tooltip of Array.from(
+    player.querySelectorAll<HTMLElement>(".ytp-tooltip")
+  )) {
+    const style = getComputedStyle(tooltip)
+
+    if (style.display === "none" || style.visibility === "hidden") {
+      continue
+    }
+
+    // Only the seek preview carries a thumbnail or a timestamp text.
+    const anchor =
+      tooltip.querySelector<HTMLElement>(".ytp-tooltip-bg") ??
+      tooltip.querySelector<HTMLElement>(".ytp-tooltip-text")
+
+    if (anchor && isVisible(anchor)) {
+      return tooltip
+    }
+  }
+
+  return null
+}
+
+const positionHoverLabel = () => {
+  hoverLabelFrame = null
+
+  const player = document.getElementById("movie_player")
+
+  if (!player) {
+    return
+  }
+
+  const label = getHoverLabel(player)
+
+  if (!hoveredChapterTitle) {
+    label.hidden = true
+
+    return
+  }
+
+  const tooltip = findVisiblePreviewTooltip(player)
+
+  if (!tooltip) {
+    label.hidden = true
+    hoverLabelFrame = window.requestAnimationFrame(positionHoverLabel)
+
+    return
+  }
+
+  const playerRect = player.getBoundingClientRect()
+  const tooltipRect = tooltip.getBoundingClientRect()
+  const thumbnail = tooltip.querySelector<HTMLElement>(".ytp-tooltip-bg")
+  const topEdge =
+    thumbnail && isVisible(thumbnail)
+      ? thumbnail.getBoundingClientRect().top
+      : tooltipRect.top
+
+  if (label.textContent !== hoveredChapterTitle) {
+    label.textContent = hoveredChapterTitle
+  }
+
+  label.style.left = `${tooltipRect.left + tooltipRect.width / 2 - playerRect.left}px`
+  label.style.top = `${topEdge - playerRect.top - 6}px`
+  label.hidden = false
+
+  // Keep following the tooltip until the hover ends.
+  hoverLabelFrame = window.requestAnimationFrame(positionHoverLabel)
+}
+
+const setGeneratedTimelineTooltipTitle = (title: string) => {
+  hoveredChapterTitle = title || null
+
+  if (hoveredChapterTitle && hoverLabelFrame === null) {
+    hoverLabelFrame = window.requestAnimationFrame(positionHoverLabel)
+  }
+
+  if (!hoveredChapterTitle) {
+    if (hoverLabelFrame !== null) {
+      window.cancelAnimationFrame(hoverLabelFrame)
+      hoverLabelFrame = null
+    }
+
+    const label = document.getElementById(HOVER_LABEL_ID)
+
+    if (label) {
+      label.hidden = true
+    }
   }
 }
 
@@ -1134,21 +1152,31 @@ const setGeneratedTimelineHoverPreview = (hoveredSeconds: number | null) => {
 const syncGeneratedTimelineTooltipFromTimestamp = (
   chapters: ResolvedGeminiChapter[]
 ) => {
-  const tooltipTimestamp = document
-    .querySelector<HTMLElement>(".ytp-tooltip-progress-bar-pill-time-stamp")
-    ?.textContent?.trim()
-
-  if (!tooltipTimestamp) {
-    setGeneratedTimelineHoverPreview(null)
-
+  // Only refine while the mouse is on the seek bar. The tooltip time is more
+  // precise than the mouse position in YouTube's "pull up for precise
+  // seeking" mode. A missing or unreadable time never clears the label; the
+  // mouseleave handler owns that.
+  if (!isHoveringProgressBar) {
     return
   }
 
-  const hoveredSeconds = parseTimestampToSeconds(tooltipTimestamp)
+  const player = document.getElementById("movie_player")
+  const previewTooltip = player ? findVisiblePreviewTooltip(player) : null
+  const tooltipTimestamp = (
+    document
+      .querySelector<HTMLElement>(".ytp-tooltip-progress-bar-pill-time-stamp")
+      ?.textContent?.trim() ||
+    previewTooltip
+      ?.querySelector<HTMLElement>(".ytp-tooltip-text")
+      ?.textContent?.trim() ||
+    ""
+  ).split(/\s/)[0]
+
+  const hoveredSeconds = tooltipTimestamp
+    ? parseTimestampToSeconds(tooltipTimestamp)
+    : null
 
   if (hoveredSeconds === null) {
-    setGeneratedTimelineTooltipTitle("")
-
     return
   }
 
@@ -1198,6 +1226,21 @@ const updateGeneratedChapterUiState = (chapters: ResolvedGeminiChapter[]) => {
     item.dataset.active = String(
       item.dataset.startSeconds === String(activeChapter?.startSeconds)
     )
+  }
+
+  for (const item of Array.from(
+    document.querySelectorAll<HTMLElement>(".yac-overlay-item")
+  )) {
+    const isActive =
+      item.dataset.startSeconds === String(activeChapter?.startSeconds)
+
+    // Follow playback in the sidebar, but only when the chapter changes so a
+    // user scrolling the list is not yanked back every timeupdate.
+    if (isActive && item.dataset.active !== "true" && overlayOpen) {
+      scrollOverlayListTo(item)
+    }
+
+    item.dataset.active = String(isActive)
   }
 
   for (const segment of Array.from(
@@ -1277,6 +1320,7 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
   unbindGeneratedChapterHoverSync()
 
   const clearHover = () => {
+    isHoveringProgressBar = false
     setGeneratedTimelineHoverPreview(null)
   }
 
@@ -1292,6 +1336,7 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
 
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
 
+    isHoveringProgressBar = true
     setGeneratedTimelineHoverPreview(ratio * durationSeconds)
   }
 
@@ -1308,6 +1353,12 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
       event.clientY <= rect.bottom + hoverActivationBottomInset
 
     if (!isInsideProgressBar) {
+      // Entering through the activation zone above the bar never fires the
+      // bar's mouseleave, so leaving the zone has to clear the hover here.
+      if (isHoveringProgressBar && !(event.buttons & 1)) {
+        clearHover()
+      }
+
       return
     }
 
@@ -1329,27 +1380,27 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
 }
 
 const bindGeneratedChapterTooltipSync = (chapters: ResolvedGeminiChapter[]) => {
-  const tooltipTimestamp = document.querySelector<HTMLElement>(
-    ".ytp-tooltip-progress-bar-pill-time-stamp"
+  const tooltips = Array.from(
+    document.querySelectorAll<HTMLElement>("#movie_player .ytp-tooltip")
   )
 
-  if (!tooltipTimestamp) {
-    unbindGeneratedChapterTooltipSync()
+  unbindGeneratedChapterTooltipSync()
 
+  if (tooltips.length === 0) {
     return
   }
-
-  unbindGeneratedChapterTooltipSync()
 
   const observer = new MutationObserver(() => {
     syncGeneratedTimelineTooltipFromTimestamp(chapters)
   })
 
-  observer.observe(tooltipTimestamp, {
-    characterData: true,
-    childList: true,
-    subtree: true
-  })
+  for (const tooltip of tooltips) {
+    observer.observe(tooltip, {
+      characterData: true,
+      childList: true,
+      subtree: true
+    })
+  }
 
   generatedChapterTooltipSync = observer
   syncGeneratedTimelineTooltipFromTimestamp(chapters)
@@ -1574,6 +1625,276 @@ const createGeneratedChapterTimeline = (
   return timeline
 }
 
+// Stop clicks inside our player UI from reaching YouTube's player, which would
+// otherwise treat them as play/pause or fullscreen toggles.
+const isolateFromPlayer = (element: HTMLElement) => {
+  for (const type of ["click", "dblclick", "mousedown", "mouseup", "keydown"]) {
+    element.addEventListener(type, (event) => event.stopPropagation())
+  }
+}
+
+// Scroll only the sidebar list. scrollIntoView would also scroll the page
+// when the player is off screen.
+const scrollOverlayListTo = (item: HTMLElement) => {
+  const list = item.closest<HTMLElement>(".yac-overlay-list")
+
+  if (!list) {
+    return
+  }
+
+  const itemTop = item.offsetTop - list.offsetTop
+  const itemBottom = itemTop + item.offsetHeight
+
+  if (itemTop < list.scrollTop || itemBottom > list.scrollTop + list.clientHeight) {
+    list.scrollTop = itemTop - list.clientHeight / 2 + item.offsetHeight / 2
+  }
+}
+
+const setOverlayVisibility = (isOpen: boolean) => {
+  overlayOpen = isOpen
+
+  const overlay = document.getElementById(OVERLAY_ID)
+  const button = document.getElementById(OVERLAY_BUTTON_ID)
+
+  if (overlay) {
+    overlay.hidden = !isOpen
+
+    const active = overlay.querySelector<HTMLElement>(
+      '.yac-overlay-item[data-active="true"]'
+    )
+
+    if (isOpen && active) {
+      scrollOverlayListTo(active)
+    }
+  }
+
+  button?.setAttribute("aria-pressed", String(isOpen))
+}
+
+const requestChapters = async (force: boolean) => {
+  const videoUrl = window.location.href
+  const videoId = extractYoutubeVideoId(videoUrl)
+
+  if (!videoId) {
+    updateSummaryButton("Unsupported video", "error", false)
+    scheduleButtonReset()
+
+    return
+  }
+
+  const title =
+    document
+      .querySelector<HTMLElement>("ytd-watch-metadata h1")
+      ?.textContent?.trim() ?? document.title.replace(/ - YouTube$/, "")
+  const message: GenerateChaptersMessage = {
+    payload: {
+      durationSeconds: getVideoDurationSeconds(),
+      force,
+      title,
+      videoId,
+      videoUrl: `https://www.youtube.com/watch?v=${videoId}`
+    },
+    type: "GENERATE_CHAPTERS"
+  }
+
+  updateSummaryButton("Generating chapters...", "busy", true)
+
+  try {
+    const response = await sendMessage<GenerateChaptersResponse>(message)
+
+    if (!response.ok) {
+      console.error("[yt-auto-chapters]", response.error)
+      updateSummaryButton(response.error, "error", false)
+      window.setTimeout(() => void syncSummaryButtonState(), 6000)
+
+      return
+    }
+
+    if (response.chapterCount === 0) {
+      updateSummaryButton("No clear chapters found", "error", false)
+      scheduleButtonReset()
+    }
+  } catch (error) {
+    console.error("[yt-auto-chapters] Chapter request failed", error)
+    updateSummaryButton("Try again", "error", false)
+    scheduleButtonReset()
+  }
+}
+
+const createOverlay = (
+  chapters: ResolvedGeminiChapter[],
+  summary: string,
+  source: string
+) => {
+  const overlay = document.createElement("div")
+  const header = document.createElement("div")
+  const title = document.createElement("h2")
+  const regenerate = document.createElement("button")
+  const close = document.createElement("button")
+  const list = document.createElement("div")
+
+  overlay.id = OVERLAY_ID
+  overlay.hidden = !overlayOpen
+  overlay.setAttribute("role", "dialog")
+  overlay.setAttribute("aria-label", "Chapters")
+  header.className = "yac-overlay-header"
+  title.className = "yac-overlay-title"
+  title.textContent = `Chapters (${chapters.length})`
+  title.title = source
+  list.className = "yac-overlay-list"
+
+  regenerate.type = "button"
+  regenerate.className = "yac-overlay-action"
+  regenerate.textContent = "Regenerate"
+  regenerate.title = "Ask the model again for this video"
+  regenerate.addEventListener("click", () => {
+    if (window.confirm("Generate chapters for this video again?")) {
+      void requestChapters(true)
+    }
+  })
+
+  close.type = "button"
+  close.className = "yac-overlay-action"
+  close.textContent = "Close"
+  close.addEventListener("click", () => setOverlayVisibility(false))
+
+  header.append(title, regenerate, close)
+  overlay.append(header)
+
+  if (summary) {
+    const summaryElement = document.createElement("p")
+
+    summaryElement.className = "yac-overlay-summary"
+    summaryElement.textContent = summary
+    overlay.append(summaryElement)
+  }
+
+  for (const chapter of chapters) {
+    const item = document.createElement("button")
+    const time = document.createElement("span")
+    const itemTitle = document.createElement("span")
+
+    item.type = "button"
+    item.className = "yac-overlay-item"
+    item.dataset.startSeconds = String(chapter.startSeconds)
+    time.className = "yac-overlay-time"
+    time.textContent = chapter.start
+    itemTitle.className = "yac-overlay-item-title"
+    itemTitle.textContent = chapter.title
+    item.addEventListener("click", () => seekVideoToTimestamp(chapter.start))
+    item.append(time, itemTitle)
+    list.append(item)
+  }
+
+  overlay.append(list)
+  isolateFromPlayer(overlay)
+
+  return overlay
+}
+
+const createOverlayButton = () => {
+  const button = document.createElement("button")
+
+  button.id = OVERLAY_BUTTON_ID
+  button.type = "button"
+  button.className = "ytp-button"
+  button.title = "Chapters (Shift+C)"
+  button.setAttribute("aria-label", "Chapters")
+  button.setAttribute("aria-pressed", String(overlayOpen))
+  // Plain list icon, drawn here rather than borrowed from YouTube.
+  button.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg>'
+  button.addEventListener("click", () => setOverlayVisibility(!overlayOpen))
+
+  return button
+}
+
+const mountOverlay = (
+  chapters: ResolvedGeminiChapter[],
+  summary: string,
+  source: string,
+  capturedAt: string,
+  videoId: string
+) => {
+  const player = document.getElementById("movie_player")
+
+  if (!player) {
+    return
+  }
+
+  const existing = document.getElementById(OVERLAY_ID)
+
+  if (
+    !existing ||
+    existing.dataset.capturedAt !== capturedAt ||
+    existing.dataset.videoId !== videoId
+  ) {
+    const overlay = createOverlay(chapters, summary, source)
+
+    overlay.dataset.capturedAt = capturedAt
+    overlay.dataset.videoId = videoId
+
+    if (existing) {
+      existing.replaceWith(overlay)
+    } else {
+      player.append(overlay)
+    }
+  } else if (existing.parentElement !== player) {
+    player.append(existing)
+  }
+
+  const rightControls = player.querySelector<HTMLElement>(".ytp-right-controls")
+
+  if (rightControls && !document.getElementById(OVERLAY_BUTTON_ID)) {
+    rightControls.prepend(createOverlayButton())
+  }
+}
+
+const removeOverlay = () => {
+  document.getElementById(OVERLAY_ID)?.remove()
+  document.getElementById(OVERLAY_BUTTON_ID)?.remove()
+  document.getElementById(HOVER_LABEL_ID)?.remove()
+  overlayOpen = false
+}
+
+const installKeyboardShortcut = () => {
+  if (keyboardShortcutInstalled) {
+    return
+  }
+
+  keyboardShortcutInstalled = true
+
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (
+        !event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.key.toLowerCase() !== "c" ||
+        !document.getElementById(OVERLAY_ID)
+      ) {
+        return
+      }
+
+      const target = event.target as HTMLElement | null
+
+      if (
+        target?.isContentEditable ||
+        target?.closest("input, textarea, [contenteditable='true']")
+      ) {
+        return
+      }
+
+      event.preventDefault()
+      event.stopPropagation()
+      setOverlayVisibility(!overlayOpen)
+    },
+    true
+  )
+}
+
 const mountGeneratedChapterPanel = async () => {
   const mountSequence = ++generatedChapterMountSequence
 
@@ -1601,7 +1922,7 @@ const mountGeneratedChapterPanel = async () => {
 
   const storedResults =
     (await getLocalStorageValue<StoredGeminiChapterResults>(
-      GEMINI_VIDEO_CHAPTERS_KEY
+      VIDEO_CHAPTERS_KEY
     )) ?? {}
 
   if (
@@ -1766,6 +2087,14 @@ const mountGeneratedChapterPanel = async () => {
     }
   }
 
+  mountOverlay(
+    resolvedChapters,
+    chapterResult.summary,
+    chapterResult.source ?? "",
+    capturedAt,
+    videoId
+  )
+
   bindGeneratedChapterSync(resolvedChapters)
   bindGeneratedChapterHoverSync(resolvedChapters)
   bindGeneratedChapterTooltipSync(resolvedChapters)
@@ -1796,50 +2125,19 @@ const createSummaryButtonHost = () => {
   button.textContent = "Generate Chapters"
   button.setAttribute(
     "aria-label",
-    "Generate chapters for this video with Gemini"
+    "Generate chapters for this video"
   )
   button.dataset.state = "idle"
 
-  button.addEventListener("click", async () => {
-    const videoUrl = window.location.href
-    const videoId = extractYoutubeVideoId(videoUrl)
-
-    if (!videoId) {
-      updateSummaryButton("Unsupported video", "error", false)
-      scheduleButtonReset()
+  button.addEventListener("click", () => {
+    if (button.dataset.state === "success") {
+      setGeneratedChapterPanelVisibility(!generatedChapterPanelOpen)
+      void syncSummaryButtonState()
 
       return
     }
 
-    const requestId = createGeminiRequestId()
-
-    updateSummaryButton("Opening Gemini...", "busy", true)
-
-    try {
-      await copyTextToClipboard(videoUrl)
-
-      const response = await sendMessage<{ error?: string; ok: boolean }>({
-        payload: {
-          createdAt: Date.now(),
-          prompt: buildGeminiPrompt(videoUrl, requestId),
-          requestId,
-          videoId,
-          videoUrl
-        },
-        type: "OPEN_GEMINI_SUMMARY"
-      })
-
-      if (!response.ok) {
-        throw new Error(response.error ?? "Could not open Gemini")
-      }
-
-      updateSummaryButton("Chapters queued", "success", false)
-      scheduleButtonReset()
-    } catch (error) {
-      console.error("Failed to open Gemini chapter flow", error)
-      updateSummaryButton("Try again", "error", false)
-      scheduleButtonReset()
-    }
+    void requestChapters(false)
   })
 
   host.append(button)
@@ -1882,233 +2180,6 @@ const mountYoutubeSummaryButton = () => {
   void syncSummaryButtonState()
 }
 
-const findGeminiComposer = () => {
-  const selectors = [
-    'div[contenteditable="true"][role="textbox"]',
-    'div[contenteditable="true"][aria-label]',
-    "rich-textarea div[contenteditable='true']",
-    "textarea",
-    'input[type="text"]'
-  ]
-
-  for (const selector of selectors) {
-    const matches = document.querySelectorAll(selector)
-
-    for (const match of matches) {
-      if (isVisible(match)) {
-        return match as HTMLElement
-      }
-    }
-  }
-
-  return null
-}
-
-const findGeminiSubmitButton = () => {
-  const selectors = [
-    'button[aria-label*="Send" i]',
-    'button[aria-label*="Submit" i]',
-    'button[data-testid*="send" i]',
-    'button[mattooltip*="Send" i]',
-    'button[title*="Send" i]'
-  ]
-
-  for (const selector of selectors) {
-    const matches = document.querySelectorAll(selector)
-
-    for (const match of matches) {
-      if (isVisible(match) && !(match as HTMLButtonElement).disabled) {
-        return match as HTMLButtonElement
-      }
-    }
-  }
-
-  const fallback = Array.from(document.querySelectorAll("button")).find(
-    (button) =>
-      isVisible(button) && /send|submit/i.test(button.textContent ?? "")
-  )
-
-  return (fallback as HTMLButtonElement | undefined) ?? null
-}
-
-const setComposerValue = (composer: HTMLElement, prompt: string) => {
-  composer.focus()
-
-  if (
-    composer instanceof HTMLTextAreaElement ||
-    composer instanceof HTMLInputElement
-  ) {
-    composer.value = prompt
-    composer.dispatchEvent(new Event("input", { bubbles: true }))
-    composer.dispatchEvent(new Event("change", { bubbles: true }))
-
-    return
-  }
-
-  document.execCommand("selectAll", false)
-
-  const inserted = document.execCommand("insertText", false, prompt)
-
-  if (!inserted) {
-    composer.textContent = prompt
-  }
-
-  composer.dispatchEvent(
-    new InputEvent("input", {
-      bubbles: true,
-      data: prompt,
-      inputType: "insertText"
-    })
-  )
-}
-
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms)
-  })
-
-const maybeSendPromptToGemini = async () => {
-  if (!isGeminiPage() || geminiAttemptInFlight) {
-    return
-  }
-
-  geminiAttemptInFlight = true
-
-  try {
-    const pendingRequest =
-      await getLocalStorageValue<PendingGeminiSummaryRequest>(
-        PENDING_GEMINI_SUMMARY_KEY
-      )
-
-    if (!pendingRequest) {
-      return
-    }
-
-    const isExpired =
-      Date.now() - pendingRequest.createdAt > GEMINI_REQUEST_TTL_MS
-
-    if (isExpired) {
-      await removeLocalStorageValue(PENDING_GEMINI_SUMMARY_KEY)
-
-      return
-    }
-
-    if (pendingRequest.createdAt <= lastHandledGeminiRequest) {
-      return
-    }
-
-    const composer = findGeminiComposer()
-
-    if (!composer) {
-      return
-    }
-
-    setComposerValue(composer, pendingRequest.prompt)
-
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      await wait(200)
-
-      const submitButton = findGeminiSubmitButton()
-
-      if (!submitButton) {
-        continue
-      }
-
-      submitButton.click()
-      lastHandledGeminiRequest = pendingRequest.createdAt
-      await setLocalStorageValue(ACTIVE_GEMINI_SUMMARY_KEY, pendingRequest)
-      await removeLocalStorageValue(PENDING_GEMINI_SUMMARY_KEY)
-
-      return
-    }
-  } catch (error) {
-    console.error("Failed to populate Gemini prompt", error)
-  } finally {
-    geminiAttemptInFlight = false
-  }
-}
-
-const maybeCaptureGeminiResponse = async () => {
-  if (!isGeminiPage() || geminiCaptureInFlight) {
-    return
-  }
-
-  geminiCaptureInFlight = true
-
-  try {
-    const activeRequest =
-      await getLocalStorageValue<PendingGeminiSummaryRequest>(
-        ACTIVE_GEMINI_SUMMARY_KEY
-      )
-
-    if (!activeRequest) {
-      return
-    }
-
-    const isExpired =
-      Date.now() - activeRequest.createdAt > GEMINI_REQUEST_TTL_MS
-
-    if (isExpired) {
-      await removeLocalStorageValue(ACTIVE_GEMINI_SUMMARY_KEY)
-
-      return
-    }
-
-    const chapterResult = extractGeminiChapterResult(activeRequest.requestId)
-
-    if (!chapterResult) {
-      return
-    }
-
-    const storedResults =
-      (await getLocalStorageValue<StoredGeminiChapterResults>(
-        GEMINI_VIDEO_CHAPTERS_KEY
-      )) ?? {}
-
-    storedResults[activeRequest.videoId] = {
-      capturedAt: Date.now(),
-      chapters: chapterResult.chapters,
-      requestId: activeRequest.requestId,
-      summary: chapterResult.summary,
-      videoId: activeRequest.videoId,
-      videoUrl: activeRequest.videoUrl
-    }
-
-    await setLocalStorageValue(GEMINI_VIDEO_CHAPTERS_KEY, storedResults)
-    await removeLocalStorageValue(ACTIVE_GEMINI_SUMMARY_KEY)
-  } catch (error) {
-    console.error("Failed to capture Gemini response", error)
-  } finally {
-    geminiCaptureInFlight = false
-  }
-}
-
-const scheduleGeminiResponseCapture = () => {
-  if (geminiCaptureScheduled) {
-    return
-  }
-
-  geminiCaptureScheduled = true
-
-  window.setTimeout(async () => {
-    geminiCaptureScheduled = false
-    await maybeCaptureGeminiResponse()
-  }, 300)
-}
-
-const scheduleGeminiAttempt = () => {
-  if (geminiAttemptScheduled) {
-    return
-  }
-
-  geminiAttemptScheduled = true
-
-  window.setTimeout(async () => {
-    geminiAttemptScheduled = false
-    await maybeSendPromptToGemini()
-  }, 150)
-}
-
 const installHistoryListeners = () => {
   if (historyListenersInstalled) {
     return
@@ -2141,11 +2212,7 @@ const installHistoryListeners = () => {
 
   window.addEventListener("popstate", dispatchUrlChange)
   window.addEventListener(URL_CHANGE_EVENT, scheduleYoutubeRefresh)
-  window.addEventListener(URL_CHANGE_EVENT, scheduleGeminiAttempt)
-  window.addEventListener(URL_CHANGE_EVENT, scheduleGeminiResponseCapture)
   document.addEventListener("yt-navigate-finish", scheduleYoutubeRefresh)
-  document.addEventListener("yt-navigate-finish", scheduleGeminiAttempt)
-  document.addEventListener("yt-navigate-finish", scheduleGeminiResponseCapture)
 }
 
 const installMutationObserver = () => {
@@ -2161,8 +2228,6 @@ const installMutationObserver = () => {
     }
 
     scheduleYoutubeRefresh()
-    scheduleGeminiAttempt()
-    scheduleGeminiResponseCapture()
   })
 
   observer.observe(document.body, {
@@ -2173,6 +2238,7 @@ const installMutationObserver = () => {
 
 const bootstrap = () => {
   installHistoryListeners()
+  installKeyboardShortcut()
 
   if (document.readyState === "loading") {
     window.addEventListener(
@@ -2180,8 +2246,6 @@ const bootstrap = () => {
       () => {
         installMutationObserver()
         scheduleYoutubeRefresh()
-        scheduleGeminiAttempt()
-        scheduleGeminiResponseCapture()
       },
       { once: true }
     )
@@ -2191,8 +2255,6 @@ const bootstrap = () => {
 
   installMutationObserver()
   scheduleYoutubeRefresh()
-  scheduleGeminiAttempt()
-  scheduleGeminiResponseCapture()
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -2201,19 +2263,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 
   if (
-    Object.prototype.hasOwnProperty.call(changes, PENDING_GEMINI_SUMMARY_KEY)
-  ) {
-    scheduleGeminiAttempt()
-  }
-
-  if (
-    Object.prototype.hasOwnProperty.call(changes, ACTIVE_GEMINI_SUMMARY_KEY)
-  ) {
-    scheduleGeminiResponseCapture()
-  }
-
-  if (
-    Object.prototype.hasOwnProperty.call(changes, GEMINI_VIDEO_CHAPTERS_KEY)
+    Object.prototype.hasOwnProperty.call(changes, VIDEO_CHAPTERS_KEY) ||
+    Object.prototype.hasOwnProperty.call(changes, IN_FLIGHT_REQUESTS_KEY)
   ) {
     scheduleYoutubeRefresh()
   }

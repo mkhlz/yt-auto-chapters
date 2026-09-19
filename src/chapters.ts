@@ -1,0 +1,354 @@
+// Shared between the background worker, the YouTube content script and the
+// popup: storage keys, settings, the prompt and timestamp normalization.
+
+export const VIDEO_CHAPTERS_KEY = "gemini-video-chapters"
+export const IN_FLIGHT_REQUESTS_KEY = "in-flight-chapter-requests"
+// The job the Gemini web tab should run next. Written by the background
+// worker, consumed by the gemini.google.com content script.
+export const WEB_JOB_KEY = "gemini-web-job"
+export const SETTINGS_KEY = "settings"
+
+export const GEMINI_APP_URL = "https://gemini.google.com/app"
+export const DEFAULT_MODEL = "gemini-2.5-flash"
+// Keep storage bounded; oldest results are dropped past this.
+export const MAX_STORED_RESULTS = 500
+// How long the web tab gets to submit, answer and be read back.
+export const WEB_JOB_TIMEOUT_MS = 4 * 60 * 1000
+
+// A request older than this is treated as dead (worker killed, tab closed).
+export const IN_FLIGHT_TTL_MS = 10 * 60 * 1000
+
+export type GeminiChapter = {
+  end?: string
+  start: string
+  title: string
+}
+
+export type ChapterSource = "api" | "web"
+
+export type GeminiVideoChapterResult = {
+  capturedAt: number
+  chapters: GeminiChapter[]
+  // Human readable, e.g. "Gemini API (gemini-2.5-flash)"
+  source?: string
+  requestId: string
+  summary: string
+  videoId: string
+  videoUrl: string
+}
+
+export type StoredGeminiChapterResults = Record<
+  string,
+  GeminiVideoChapterResult
+>
+
+// videoId -> timestamp the request started
+export type InFlightRequests = Record<string, number>
+
+export type Settings = {
+  apiKey: string
+  // Try the other method when the primary one fails.
+  fallback: boolean
+  // Close the Gemini tab after its answer is read. The chat stays in the
+  // Gemini account history either way.
+  closeWebTab: boolean
+  model: string
+  primary: ChapterSource
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  apiKey: "",
+  closeWebTab: true,
+  fallback: true,
+  model: DEFAULT_MODEL,
+  primary: "web"
+}
+
+export const withSettingDefaults = (value: Partial<Settings> | undefined) => ({
+  ...DEFAULT_SETTINGS,
+  ...(value ?? {})
+})
+
+export type WebJob = {
+  createdAt: number
+  prompt: string
+  requestId: string
+  // Set by the content script once the prompt is sent.
+  submittedAt?: number
+  videoId: string
+  videoUrl: string
+}
+
+// Sent by the gemini.google.com content script.
+export type WebJobResultMessage = {
+  payload:
+    | {
+        chapters: GeminiChapter[]
+        ok: true
+        requestId: string
+        summary: string
+      }
+    | { error: string; ok: false; requestId: string }
+  type: "WEB_JOB_RESULT"
+}
+
+export type GenerateChaptersMessage = {
+  payload: {
+    durationSeconds: number | null
+    // Ignore a stored result and ask again.
+    force: boolean
+    title: string
+    videoId: string
+    videoUrl: string
+  }
+  type: "GENERATE_CHAPTERS"
+}
+
+export type ListModelsMessage = {
+  payload: { apiKey: string }
+  type: "LIST_MODELS"
+}
+
+export type GenerateChaptersResponse =
+  | { chapterCount: number; ok: true }
+  | { error: string; needsKey?: boolean; ok: false }
+
+export type ListModelsResponse =
+  | { models: { displayName: string; name: string }[]; ok: true }
+  | { error: string; ok: false }
+
+export const extractYoutubeVideoId = (videoUrl: string) => {
+  try {
+    const url = new URL(videoUrl)
+
+    if (url.hostname !== "www.youtube.com" || url.pathname !== "/watch") {
+      return null
+    }
+
+    return url.searchParams.get("v")
+  } catch {
+    return null
+  }
+}
+
+const chapterRules = (options: {
+  durationSeconds: number | null
+  title: string
+}) => {
+  const duration =
+    options.durationSeconds && options.durationSeconds > 0
+      ? formatTimestamp(Math.floor(options.durationSeconds))
+      : null
+
+  return [
+    options.title ? `Video title: ${options.title}` : "",
+    duration ? `Video length: ${duration}. Every timestamp must be before this.` : "",
+    "Rules:",
+    "- The first chapter starts at 0:00.",
+    "- Start a new chapter where the topic actually changes. Use the speech and what is on screen, and put each start time at the moment the new topic begins.",
+    "- Aim for one chapter every 2 to 6 minutes, fewer for short videos. Never pad with filler chapters.",
+    "- Titles are short (2 to 8 words), specific to what is discussed, and written in the language spoken in the video. No numbering, no emojis.",
+    "- Timestamps use M:SS, or H:MM:SS once past one hour.",
+    "- summary is 2 to 3 plain sentences about the whole video.",
+    "- If you cannot follow the video well enough to place chapters, return an empty chapters array instead of guessing."
+  ].filter(Boolean)
+}
+
+// Prompt for the API, where the video is attached and structured output
+// enforces the JSON shape.
+export const buildChapterPrompt = (options: {
+  durationSeconds: number | null
+  title: string
+}) =>
+  [
+    "Create navigation chapters for the attached YouTube video, like the chapters a careful creator would add to the description.",
+    ...chapterRules(options)
+  ].join("\n")
+
+// Prompt for the Gemini web app, which only gets the URL and answers in
+// free text. The requestId ties the answer back to this request.
+export const buildWebPrompt = (options: {
+  durationSeconds: number | null
+  requestId: string
+  title: string
+  videoUrl: string
+}) =>
+  [
+    `Watch this YouTube video and create navigation chapters for it, like the chapters a careful creator would add to the description: ${options.videoUrl}`,
+    ...chapterRules(options),
+    // No literal backticks or sample JSON with the real requestId here: this
+    // prompt is visible on the page next to the answer and must never parse
+    // as one.
+    "Answer with a single JSON code block and nothing else. The JSON object has the keys requestId (string), summary (string) and chapters (array of objects with start and title strings).",
+    `Set requestId to ${options.requestId}`
+  ].join("\n")
+
+// Finds a ```json block (or bare object) carrying our requestId in text
+// scraped from the Gemini web page.
+export const parseWebAnswer = (text: string, requestId: string) => {
+  const candidates: string[] = []
+  const trimmed = text.trim()
+
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    candidates.push(trimmed)
+  }
+
+  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    if (match[1]?.trim()) {
+      candidates.push(match[1].trim())
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as {
+        chapters?: unknown
+        requestId?: unknown
+        summary?: unknown
+      }
+
+      if (parsed.requestId !== requestId) {
+        continue
+      }
+
+      return {
+        chapters: normalizeGeminiChapters(parsed.chapters),
+        summary: typeof parsed.summary === "string" ? parsed.summary : ""
+      }
+    } catch {
+      continue
+    }
+  }
+
+  return null
+}
+
+// JSON schema for Gemini structured output (OpenAPI subset).
+export const CHAPTER_RESPONSE_SCHEMA = {
+  properties: {
+    chapters: {
+      items: {
+        properties: {
+          start: { type: "STRING" },
+          title: { type: "STRING" }
+        },
+        propertyOrdering: ["start", "title"],
+        required: ["start", "title"],
+        type: "OBJECT"
+      },
+      type: "ARRAY"
+    },
+    summary: { type: "STRING" }
+  },
+  propertyOrdering: ["summary", "chapters"],
+  required: ["summary", "chapters"],
+  type: "OBJECT"
+}
+
+export const parseTimestampToSeconds = (value: string) => {
+  const parts = value
+    .trim()
+    .split(":")
+    .map((part) => Number(part))
+
+  if (
+    parts.length < 2 ||
+    parts.length > 3 ||
+    parts.some((part) => Number.isNaN(part) || part < 0)
+  ) {
+    return null
+  }
+
+  if (parts.length === 2) {
+    const [minutes, seconds] = parts
+
+    if (seconds >= 60) {
+      return null
+    }
+
+    return minutes * 60 + seconds
+  }
+
+  const [hours, minutes, seconds] = parts
+
+  if (minutes >= 60 || seconds >= 60) {
+    return null
+  }
+
+  return hours * 3600 + minutes * 60 + seconds
+}
+
+export const formatTimestamp = (totalSeconds: number) => {
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+  }
+
+  return `${minutes}:${String(seconds).padStart(2, "0")}`
+}
+
+export const normalizeTimestamp = (value: string) => {
+  const totalSeconds = parseTimestampToSeconds(value)
+
+  if (totalSeconds === null) {
+    return null
+  }
+
+  return formatTimestamp(totalSeconds)
+}
+
+export const normalizeGeminiChapters = (value: unknown): GeminiChapter[] => {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  const chaptersByStart = new Map<number, GeminiChapter>()
+
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") {
+      continue
+    }
+
+    const rawChapter = entry as {
+      end?: unknown
+      start?: unknown
+      title?: unknown
+    }
+    const title =
+      typeof rawChapter.title === "string" ? rawChapter.title.trim() : ""
+    const start =
+      typeof rawChapter.start === "string"
+        ? normalizeTimestamp(rawChapter.start)
+        : null
+
+    if (!title || !start) {
+      continue
+    }
+
+    const startSeconds = parseTimestampToSeconds(start)
+
+    if (startSeconds === null) {
+      continue
+    }
+
+    const normalizedChapter: GeminiChapter = { start, title }
+
+    if (typeof rawChapter.end === "string") {
+      const end = normalizeTimestamp(rawChapter.end)
+      const endSeconds = end ? parseTimestampToSeconds(end) : null
+
+      if (end && endSeconds !== null && endSeconds > startSeconds) {
+        normalizedChapter.end = end
+      }
+    }
+
+    chaptersByStart.set(startSeconds, normalizedChapter)
+  }
+
+  return Array.from(chaptersByStart.entries())
+    .sort(([leftSeconds], [rightSeconds]) => leftSeconds - rightSeconds)
+    .map(([, chapter]) => chapter)
+}

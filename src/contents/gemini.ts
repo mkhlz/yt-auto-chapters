@@ -1,0 +1,276 @@
+// Runs on gemini.google.com. Drives the free "web" method: types the chapter
+// prompt into Gemini, waits for the answer, parses it and hands it to the
+// background worker. The chat stays in the user's Gemini history, which is
+// the archive.
+//
+// Composer and send button lookups are adapted from the upstream
+// Auto Chapters for YouTube extension (MIT).
+
+import type { PlasmoCSConfig } from "plasmo"
+
+import {
+  parseWebAnswer,
+  WEB_JOB_KEY,
+  WEB_JOB_TIMEOUT_MS,
+  type WebJob,
+  type WebJobResultMessage
+} from "~chapters"
+
+export const config: PlasmoCSConfig = {
+  matches: ["https://gemini.google.com/*"],
+  run_at: "document_idle"
+}
+
+// The background worker opens Gemini at /app#yac-<requestId>. Remember the
+// tag at load time; Gemini's router may drop the hash later. Tabs without the
+// tag (the user's own Gemini tabs) are never touched.
+const TAG_PREFIX = "#yac-"
+const taggedRequestId = window.location.hash.startsWith(TAG_PREFIX)
+  ? window.location.hash.slice(TAG_PREFIX.length)
+  : null
+
+// Give the composer this long to appear before reporting failure.
+const COMPOSER_TIMEOUT_MS = 30 * 1000
+
+const loadedAt = Date.now()
+let submitting = false
+let finished = false
+let scanScheduled = false
+
+const isVisible = (element: Element | null): element is HTMLElement => {
+  if (!(element instanceof HTMLElement)) {
+    return false
+  }
+
+  const rect = element.getBoundingClientRect()
+
+  return rect.width > 0 && rect.height > 0
+}
+
+const findComposer = () => {
+  const selectors = [
+    'div[contenteditable="true"][role="textbox"]',
+    'div[contenteditable="true"][aria-label]',
+    "rich-textarea div[contenteditable='true']",
+    "textarea"
+  ]
+
+  for (const selector of selectors) {
+    for (const match of Array.from(document.querySelectorAll(selector))) {
+      if (isVisible(match)) {
+        return match
+      }
+    }
+  }
+
+  return null
+}
+
+const findSendButton = () => {
+  const selectors = [
+    'button[aria-label*="Send" i]',
+    'button[aria-label*="Submit" i]',
+    'button[data-testid*="send" i]',
+    'button[mattooltip*="Send" i]',
+    'button[title*="Send" i]'
+  ]
+
+  for (const selector of selectors) {
+    for (const match of Array.from(document.querySelectorAll(selector))) {
+      if (isVisible(match) && !(match as HTMLButtonElement).disabled) {
+        return match as HTMLButtonElement
+      }
+    }
+  }
+
+  return null
+}
+
+const setComposerValue = (composer: HTMLElement, prompt: string) => {
+  composer.focus()
+
+  if (composer instanceof HTMLTextAreaElement) {
+    composer.value = prompt
+    composer.dispatchEvent(new Event("input", { bubbles: true }))
+
+    return
+  }
+
+  document.execCommand("selectAll", false)
+
+  if (!document.execCommand("insertText", false, prompt)) {
+    composer.textContent = prompt
+  }
+
+  composer.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      data: prompt,
+      inputType: "insertText"
+    })
+  )
+}
+
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+
+const getJob = async () => {
+  const stored = await chrome.storage.local.get(WEB_JOB_KEY)
+  const job = stored[WEB_JOB_KEY] as WebJob | undefined
+
+  if (!job || job.requestId !== taggedRequestId) {
+    return null
+  }
+
+  if (Date.now() - job.createdAt > WEB_JOB_TIMEOUT_MS) {
+    return null
+  }
+
+  return job
+}
+
+const report = async (payload: WebJobResultMessage["payload"]) => {
+  finished = true
+
+  const message: WebJobResultMessage = { payload, type: "WEB_JOB_RESULT" }
+
+  await chrome.runtime.sendMessage(message)
+}
+
+const looksSignedOut = () =>
+  Array.from(document.querySelectorAll("a, button")).some(
+    (element) =>
+      isVisible(element) &&
+      /^\s*sign in\s*$/i.test(element.textContent ?? "") &&
+      !findComposer()
+  )
+
+const submitPrompt = async (job: WebJob) => {
+  const composer = findComposer()
+
+  if (!composer) {
+    if (looksSignedOut()) {
+      await report({
+        error: "Not signed in to Gemini",
+        ok: false,
+        requestId: job.requestId
+      })
+    } else if (Date.now() - loadedAt > COMPOSER_TIMEOUT_MS) {
+      await report({
+        error: "Gemini page did not show a message box",
+        ok: false,
+        requestId: job.requestId
+      })
+    }
+
+    return
+  }
+
+  submitting = true
+
+  try {
+    setComposerValue(composer, job.prompt)
+
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      await wait(200)
+
+      const sendButton = findSendButton()
+
+      if (!sendButton) {
+        continue
+      }
+
+      sendButton.click()
+      // Mark it so a reload of this tab does not send the prompt twice.
+      await chrome.storage.local.set({
+        [WEB_JOB_KEY]: { ...job, submittedAt: Date.now() }
+      })
+
+      return
+    }
+
+    await report({
+      error: "Could not find Gemini's send button",
+      ok: false,
+      requestId: job.requestId
+    })
+  } finally {
+    submitting = false
+  }
+}
+
+// Gemini streams its answer; a partial JSON block fails to parse, so the
+// first successful parse is the complete answer.
+const captureAnswer = async (job: WebJob) => {
+  for (const block of Array.from(document.querySelectorAll("pre, code"))) {
+    const parsed = parseWebAnswer(block.textContent ?? "", job.requestId)
+
+    if (parsed) {
+      await report({ ...parsed, ok: true, requestId: job.requestId })
+
+      return
+    }
+  }
+
+  const parsed = parseWebAnswer(document.body?.innerText ?? "", job.requestId)
+
+  if (parsed) {
+    await report({ ...parsed, ok: true, requestId: job.requestId })
+  }
+}
+
+const scan = async () => {
+  if (finished || submitting) {
+    return
+  }
+
+  const job = await getJob()
+
+  if (!job) {
+    return
+  }
+
+  if (!job.submittedAt) {
+    await submitPrompt(job)
+
+    return
+  }
+
+  await captureAnswer(job)
+}
+
+const scheduleScan = () => {
+  if (scanScheduled || finished) {
+    return
+  }
+
+  scanScheduled = true
+
+  window.setTimeout(() => {
+    scanScheduled = false
+    void scan().catch((error) =>
+      console.error("[yt-auto-chapters] Gemini page step failed", error)
+    )
+  }, 300)
+}
+
+if (taggedRequestId) {
+  new MutationObserver(scheduleScan).observe(document.documentElement, {
+    characterData: true,
+    childList: true,
+    subtree: true
+  })
+  // Also poll, in case the page settles without further mutations (for
+  // example a sign-in wall or a composer that never appears).
+  const poll = window.setInterval(() => {
+    if (finished) {
+      window.clearInterval(poll)
+
+      return
+    }
+
+    scheduleScan()
+  }, 2000)
+
+  scheduleScan()
+}

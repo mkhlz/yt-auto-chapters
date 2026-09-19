@@ -1,17 +1,9 @@
 {
-  "name": "auto-chapters-for-youtube",
-  "displayName": "Auto Chapters for YouTube",
-  "version": "0.0.4",
-  "description": "Generate YouTube timestamps and fallback chapters with Gemini, without API keys, on videos without native chapters.",
-  "author": "MohammadRRamis",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/MohammadRRamis/auto-chapters-for-youtube.git"
-  },
-  "bugs": {
-    "url": "https://github.com/MohammadRRamis/auto-chapters-for-youtube/issues"
-  },
-  "homepage": "https://github.com/MohammadRRamis/auto-chapters-for-youtube#readme",
+  "name": "yt-auto-chapters",
+  "displayName": "YT Auto Chapters",
+  "version": "0.1.0",
+  "description": "Generate YouTube chapters with Gemini, on videos that don't already have them. Free web mode or your own API key, with an in-player chapter sidebar.",
+  "private": true,
   "keywords": [
     "plasmo",
     "browser-extension",
@@ -19,14 +11,13 @@
     "youtube",
     "gemini",
     "chapters",
-    "timestamps",
-    "no-api-key",
-    "free-ai"
+    "timestamps"
   ],
   "scripts": {
     "dev": "plasmo dev",
     "build": "plasmo build",
     "package": "plasmo package",
+    "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -57,7 +48,15 @@
       }
     },
     "permissions": [
-      "storage"
-    ]
+      "storage",
+      "tabs"
+    ],
+    "host_permissions": [
+      "https://generativelanguage.googleapis.com/*"
+    ],
+    "options_ui": {
+      "page": "options.html",
+      "open_in_tab": true
+    }
   }
 }

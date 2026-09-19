@@ -1,53 +1,449 @@
-import {
-  GEMINI_APP_URL,
-  PENDING_GEMINI_SUMMARY_KEY,
-  type PendingGeminiSummaryRequest
-} from "~gemini-workflow"
+// Background service worker. Runs chapter generation with the configured
+// primary method (free Gemini web tab, or Gemini API with the user's key) and
+// falls back to the other method when the primary one fails.
 
-type OpenGeminiSummaryMessage = {
-  payload: PendingGeminiSummaryRequest
-  type: "OPEN_GEMINI_SUMMARY"
+import {
+  buildChapterPrompt,
+  buildWebPrompt,
+  CHAPTER_RESPONSE_SCHEMA,
+  GEMINI_APP_URL,
+  IN_FLIGHT_REQUESTS_KEY,
+  IN_FLIGHT_TTL_MS,
+  MAX_STORED_RESULTS,
+  normalizeGeminiChapters,
+  SETTINGS_KEY,
+  VIDEO_CHAPTERS_KEY,
+  WEB_JOB_KEY,
+  WEB_JOB_TIMEOUT_MS,
+  withSettingDefaults,
+  type ChapterSource,
+  type GeminiChapter,
+  type GenerateChaptersMessage,
+  type GenerateChaptersResponse,
+  type InFlightRequests,
+  type ListModelsMessage,
+  type ListModelsResponse,
+  type Settings,
+  type StoredGeminiChapterResults,
+  type WebJob,
+  type WebJobResultMessage
+} from "~chapters"
+
+const API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+const API_TIMEOUT_MS = 5 * 60 * 1000
+
+type GenerationOutcome = {
+  chapters: GeminiChapter[]
+  source: string
+  summary: string
 }
 
-const isOpenGeminiSummaryMessage = (
-  value: unknown
-): value is OpenGeminiSummaryMessage => {
-  if (!value || typeof value !== "object") {
-    return false
+class NeedsKeyError extends Error {}
+
+const getSettings = async (): Promise<Settings> => {
+  const stored = await chrome.storage.local.get(SETTINGS_KEY)
+
+  return withSettingDefaults(stored[SETTINGS_KEY])
+}
+
+// MV3 workers are stopped after ~30s without extension events, which would
+// kill a long video request mid-flight. Any extension API call resets that
+// timer.
+const keepAlive = () => {
+  const timer = setInterval(() => {
+    void chrome.runtime.getPlatformInfo()
+  }, 20 * 1000)
+
+  return () => clearInterval(timer)
+}
+
+const setInFlight = async (videoId: string, active: boolean) => {
+  const stored = await chrome.storage.local.get(IN_FLIGHT_REQUESTS_KEY)
+  const inFlight: InFlightRequests = stored[IN_FLIGHT_REQUESTS_KEY] ?? {}
+
+  if (active) {
+    inFlight[videoId] = Date.now()
+  } else {
+    delete inFlight[videoId]
   }
 
-  return (value as OpenGeminiSummaryMessage).type === "OPEN_GEMINI_SUMMARY"
+  await chrome.storage.local.set({ [IN_FLIGHT_REQUESTS_KEY]: inFlight })
+}
+
+const isInFlight = async (videoId: string) => {
+  const stored = await chrome.storage.local.get(IN_FLIGHT_REQUESTS_KEY)
+  const startedAt = (stored[IN_FLIGHT_REQUESTS_KEY] as InFlightRequests)?.[
+    videoId
+  ]
+
+  return (
+    typeof startedAt === "number" && Date.now() - startedAt < IN_FLIGHT_TTL_MS
+  )
+}
+
+const getStoredResults = async () => {
+  const stored = await chrome.storage.local.get(VIDEO_CHAPTERS_KEY)
+
+  return (stored[VIDEO_CHAPTERS_KEY] ?? {}) as StoredGeminiChapterResults
+}
+
+const storeResult = async (
+  videoId: string,
+  videoUrl: string,
+  outcome: GenerationOutcome
+) => {
+  const results = await getStoredResults()
+
+  results[videoId] = {
+    capturedAt: Date.now(),
+    chapters: outcome.chapters,
+    requestId: crypto.randomUUID(),
+    source: outcome.source,
+    summary: outcome.summary,
+    videoId,
+    videoUrl
+  }
+
+  const ids = Object.keys(results)
+
+  if (ids.length > MAX_STORED_RESULTS) {
+    ids
+      .sort((a, b) => results[a].capturedAt - results[b].capturedAt)
+      .slice(0, ids.length - MAX_STORED_RESULTS)
+      .forEach((id) => delete results[id])
+  }
+
+  await chrome.storage.local.set({ [VIDEO_CHAPTERS_KEY]: results })
+}
+
+// ---------------------------------------------------------------- API method
+
+const describeApiError = (status: number, message: string) => {
+  if (status === 400 && /api key/i.test(message)) {
+    return "API key rejected"
+  }
+
+  if (status === 403) {
+    return "API key not allowed to use this model"
+  }
+
+  if (status === 429) {
+    return "API quota reached"
+  }
+
+  return message || `API error ${status}`
+}
+
+const runApi = async (
+  payload: GenerateChaptersMessage["payload"],
+  settings: Settings
+): Promise<GenerationOutcome> => {
+  if (!settings.apiKey) {
+    throw new NeedsKeyError("No API key set")
+  }
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS)
+
+  try {
+    const response = await fetch(
+      `${API_BASE}/models/${encodeURIComponent(settings.model)}:generateContent`,
+      {
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                // Gemini reads public YouTube videos straight from the URL.
+                { fileData: { fileUri: payload.videoUrl } },
+                { text: buildChapterPrompt(payload) }
+              ],
+              role: "user"
+            }
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: CHAPTER_RESPONSE_SCHEMA,
+            temperature: 0.2
+          }
+        }),
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": settings.apiKey
+        },
+        method: "POST",
+        signal: controller.signal
+      }
+    )
+    const data = await response.json().catch(() => ({}))
+
+    if (!response.ok) {
+      throw new Error(
+        describeApiError(response.status, data?.error?.message ?? "")
+      )
+    }
+
+    const text = (data?.candidates?.[0]?.content?.parts ?? [])
+      .map((part: { text?: string }) => part.text ?? "")
+      .join("")
+
+    if (!text) {
+      const reason =
+        data?.promptFeedback?.blockReason ?? data?.candidates?.[0]?.finishReason
+      throw new Error(`API returned no answer${reason ? ` (${reason})` : ""}`)
+    }
+
+    const parsed = JSON.parse(text) as { chapters?: unknown; summary?: unknown }
+
+    return {
+      chapters: normalizeGeminiChapters(parsed.chapters),
+      source: `Gemini API (${settings.model})`,
+      summary: typeof parsed.summary === "string" ? parsed.summary : ""
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error("API request timed out")
+    }
+
+    throw error
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+// ---------------------------------------------------------------- Web method
+
+type WebWaiter = {
+  reject: (error: Error) => void
+  resolve: (value: WebJobResultMessage["payload"]) => void
+  tabId: number | null
+}
+
+const webWaiters = new Map<string, WebWaiter>()
+// One Gemini tab job at a time; they share WEB_JOB_KEY.
+let webQueue: Promise<unknown> = Promise.resolve()
+
+const runWebNow = async (
+  payload: GenerateChaptersMessage["payload"],
+  settings: Settings
+): Promise<GenerationOutcome> => {
+  const requestId = crypto.randomUUID()
+  const job: WebJob = {
+    createdAt: Date.now(),
+    prompt: buildWebPrompt({ ...payload, requestId }),
+    requestId,
+    videoId: payload.videoId,
+    videoUrl: payload.videoUrl
+  }
+
+  await chrome.storage.local.set({ [WEB_JOB_KEY]: job })
+
+  let tabId: number | null = null
+  let timeout: ReturnType<typeof setTimeout> | undefined
+
+  try {
+    const result = await new Promise<WebJobResultMessage["payload"]>(
+      (resolve, reject) => {
+        const waiter: WebWaiter = { reject, resolve, tabId: null }
+
+        webWaiters.set(requestId, waiter)
+        timeout = setTimeout(
+          () => reject(new Error("Gemini did not answer in time")),
+          WEB_JOB_TIMEOUT_MS
+        )
+
+        // The #yac- tag tells the Gemini content script this tab is ours.
+        chrome.tabs
+          .create({ active: false, url: `${GEMINI_APP_URL}#yac-${requestId}` })
+          .then((tab) => {
+            tabId = tab.id ?? null
+            waiter.tabId = tabId
+          })
+          .catch((error) =>
+            reject(new Error(`Could not open Gemini: ${error}`))
+          )
+      }
+    )
+
+    if (!result.ok) {
+      throw new Error(result.error)
+    }
+
+    // Success: the chat is saved in the Gemini account, so the tab can go.
+    if (settings.closeWebTab && tabId !== null) {
+      await chrome.tabs.remove(tabId).catch(() => undefined)
+    }
+
+    return {
+      chapters: result.chapters,
+      source: "Gemini web (saved in your Gemini chats)",
+      summary: result.summary
+    }
+  } finally {
+    // On failure the tab stays open so the user can see what went wrong
+    // (for example a sign-in page).
+    clearTimeout(timeout)
+    webWaiters.delete(requestId)
+
+    const stored = await chrome.storage.local.get(WEB_JOB_KEY)
+
+    if ((stored[WEB_JOB_KEY] as WebJob | undefined)?.requestId === requestId) {
+      await chrome.storage.local.remove(WEB_JOB_KEY)
+    }
+  }
+}
+
+const runWeb = (
+  payload: GenerateChaptersMessage["payload"],
+  settings: Settings
+) => {
+  const run = webQueue.then(() => runWebNow(payload, settings))
+
+  webQueue = run.catch(() => undefined)
+
+  return run
+}
+
+chrome.tabs.onRemoved.addListener((closedTabId) => {
+  for (const waiter of webWaiters.values()) {
+    if (waiter.tabId === closedTabId) {
+      waiter.reject(new Error("Gemini tab was closed before it answered"))
+    }
+  }
+})
+
+// ------------------------------------------------------------ Orchestration
+
+const METHOD_LABEL: Record<ChapterSource, string> = {
+  api: "API",
+  web: "Gemini web"
+}
+
+const generate = async (
+  payload: GenerateChaptersMessage["payload"]
+): Promise<GenerateChaptersResponse> => {
+  const { videoId, videoUrl } = payload
+
+  if (!payload.force) {
+    const existing = (await getStoredResults())[videoId]
+
+    if (existing && existing.chapters.length > 0) {
+      return { chapterCount: existing.chapters.length, ok: true }
+    }
+  }
+
+  if (await isInFlight(videoId)) {
+    return { error: "Already generating", ok: false }
+  }
+
+  const settings = await getSettings()
+  const other: ChapterSource = settings.primary === "api" ? "web" : "api"
+  const methods: ChapterSource[] = settings.fallback
+    ? [settings.primary, other]
+    : [settings.primary]
+  const errors: string[] = []
+  const stopKeepAlive = keepAlive()
+
+  await setInFlight(videoId, true)
+
+  try {
+    for (const method of methods) {
+      // An unconfigured API is not worth reporting when it is only the backup.
+      if (method === "api" && !settings.apiKey && method !== settings.primary) {
+        continue
+      }
+
+      try {
+        const outcome =
+          method === "api"
+            ? await runApi(payload, settings)
+            : await runWeb(payload, settings)
+
+        await storeResult(videoId, videoUrl, outcome)
+
+        return { chapterCount: outcome.chapters.length, ok: true }
+      } catch (error) {
+        if (error instanceof NeedsKeyError && !settings.fallback) {
+          void chrome.runtime.openOptionsPage()
+
+          return {
+            error: "Add a Gemini API key in the extension options",
+            needsKey: true,
+            ok: false
+          }
+        }
+
+        const message = error instanceof Error ? error.message : String(error)
+
+        console.warn(`[yt-auto-chapters] ${method} failed:`, message)
+        errors.push(`${METHOD_LABEL[method]}: ${message}`)
+      }
+    }
+
+    return { error: errors.join(" | ") || "Nothing to try", ok: false }
+  } finally {
+    stopKeepAlive()
+    await setInFlight(videoId, false)
+  }
+}
+
+const listModels = async (apiKey: string): Promise<ListModelsResponse> => {
+  try {
+    const response = await fetch(`${API_BASE}/models?pageSize=1000`, {
+      headers: { "x-goog-api-key": apiKey }
+    })
+    const data = await response.json().catch(() => ({}))
+
+    if (!response.ok) {
+      return {
+        error: describeApiError(response.status, data?.error?.message ?? ""),
+        ok: false
+      }
+    }
+
+    const models = (data.models ?? [])
+      .filter(
+        (model: { name: string; supportedGenerationMethods?: string[] }) =>
+          model.name.includes("gemini") &&
+          model.supportedGenerationMethods?.includes("generateContent")
+      )
+      .map((model: { displayName?: string; name: string }) => ({
+        displayName: model.displayName ?? model.name,
+        name: model.name.replace(/^models\//, "")
+      }))
+
+    return { models, ok: true }
+  } catch (error) {
+    return { error: String(error), ok: false }
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!isOpenGeminiSummaryMessage(message)) {
-    return
-  }
+  switch (message?.type) {
+    case "GENERATE_CHAPTERS":
+      void generate((message as GenerateChaptersMessage).payload).then(
+        sendResponse
+      )
 
-  chrome.storage.local.set(
-    {
-      [PENDING_GEMINI_SUMMARY_KEY]: message.payload
-    },
-    () => {
-      if (chrome.runtime.lastError) {
-        sendResponse({ error: chrome.runtime.lastError.message, ok: false })
+      return true
 
-        return
-      }
+    case "LIST_MODELS":
+      void listModels((message as ListModelsMessage).payload.apiKey).then(
+        sendResponse
+      )
 
-      chrome.tabs.create({ active: false, url: GEMINI_APP_URL }, () => {
-        if (chrome.runtime.lastError) {
-          sendResponse({ error: chrome.runtime.lastError.message, ok: false })
+      return true
 
-          return
-        }
+    case "WEB_JOB_RESULT": {
+      const { payload } = message as WebJobResultMessage
 
-        sendResponse({ ok: true })
-      })
+      webWaiters.get(payload.requestId)?.resolve(payload)
+
+      return false
     }
-  )
 
-  return true
+    default:
+      return false
+  }
 })
 
 export {}

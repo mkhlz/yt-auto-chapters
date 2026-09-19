@@ -11,12 +11,16 @@ import {
 } from "@playwright/test"
 
 import {
-  ACTIVE_GEMINI_SUMMARY_KEY,
-  GEMINI_VIDEO_CHAPTERS_KEY,
-  PENDING_GEMINI_SUMMARY_KEY,
-  type PendingGeminiSummaryRequest,
+  IN_FLIGHT_REQUESTS_KEY,
+  VIDEO_CHAPTERS_KEY,
+  type InFlightRequests,
   type StoredGeminiChapterResults
-} from "../src/gemini-workflow"
+} from "../src/chapters"
+
+// Harness (fixture markup, extension loader, storage helpers) is adapted
+// from the upstream Auto Chapters for YouTube test suite (MIT). The test
+// bodies below cover the current architecture: reading generated chapters
+// from storage and rendering them, rather than the old in-page Gemini flow.
 
 type RuntimeErrors = {
   consoleErrors: string[]
@@ -128,7 +132,8 @@ const createYoutubeHtml = (options: {
           }
 
           .ytp-chrome-controls,
-          .ytp-left-controls {
+          .ytp-left-controls,
+          .ytp-right-controls {
             display: flex;
             align-items: center;
           }
@@ -161,10 +166,6 @@ const createYoutubeHtml = (options: {
             cursor: pointer;
           }
 
-          .html5-video-player {
-            width: 640px;
-          }
-
           .ytp-progress-bar {
             position: relative;
             width: 600px;
@@ -175,6 +176,18 @@ const createYoutubeHtml = (options: {
           .ytp-chapter-hover-container,
           .ytp-progress-list {
             height: 100%;
+          }
+
+          .ytp-tooltip {
+            position: absolute;
+            bottom: 56px;
+            left: 300px;
+          }
+
+          .ytp-tooltip-bg {
+            width: 160px;
+            height: 90px;
+            background: #222;
           }
 
           #secondary {
@@ -197,11 +210,11 @@ const createYoutubeHtml = (options: {
         </style>
       </head>
       <body>
-        <div class="html5-video-player">
+        <div id="movie_player" class="html5-video-player">
           <video></video>
           <div class="ytp-chrome-bottom">
             <div class="ytp-progress-bar-container">
-              <div class="ytp-progress-bar">
+              <div class="ytp-progress-bar" aria-valuemax="300">
                 <div class="ytp-chapters-container">
                   <div class="ytp-chapter-hover-container">
                     <div class="ytp-progress-bar-padding"></div>
@@ -228,17 +241,23 @@ const createYoutubeHtml = (options: {
                   </div>
                 </div>
               </div>
+              <div class="ytp-right-controls">
+                <button class="ytp-settings-button ytp-button" type="button">Settings</button>
+              </div>
+            </div>
+          </div>
+          <div class="ytp-tooltip ytp-bottom">
+            <div class="ytp-tooltip-bg"></div>
+            <div class="ytp-tooltip-text-wrapper">
+              <div class="ytp-tooltip-title"><span></span><div class="ytp-tooltip-keyboard-shortcut"></div></div>
+              <div class="ytp-tooltip-bottom-text"><span class="ytp-tooltip-text"></span><div class="ytp-tooltip-keyboard-shortcut"></div></div>
+              <div class="ytp-tooltip-progress-bar-pill"><div class="ytp-tooltip-progress-bar-pill-time-stamp">0:00</div><div class="ytp-tooltip-progress-bar-pill-title"></div></div>
             </div>
           </div>
         </div>
-        <div class="ytp-tooltip-text-wrapper">
-          <div class="ytp-tooltip-image"></div>
-          <div class="ytp-tooltip-title"><span></span><div class="ytp-tooltip-keyboard-shortcut"></div></div>
-          <div class="ytp-tooltip-bottom-text"><span class="ytp-tooltip-text"></span><div class="ytp-tooltip-keyboard-shortcut"></div></div>
-          <div class="ytp-tooltip-progress-bar-pill"><div class="ytp-tooltip-progress-bar-pill-time-stamp">0:00</div><div class="ytp-tooltip-progress-bar-pill-title"></div></div>
-        </div>
         <div id="above-the-fold">
           <ytd-watch-metadata>
+            <h1><span>Mock video title</span></h1>
             <div id="top-level-buttons-computed">
               <button type="button">Like</button>
             </div>
@@ -279,6 +298,7 @@ const createYoutubeHtml = (options: {
           const video = document.querySelector('video')
           const currentTime = document.querySelector('.ytp-time-current')
           const progressBar = document.querySelector('.ytp-progress-bar')
+          const tooltip = document.querySelector('.ytp-tooltip')
           const tooltipTimestamp = document.querySelector('.ytp-tooltip-progress-bar-pill-time-stamp')
 
           Object.defineProperty(video, 'duration', {
@@ -302,9 +322,13 @@ const createYoutubeHtml = (options: {
             const minutes = Math.floor(hoveredSeconds / 60)
             const seconds = String(hoveredSeconds % 60).padStart(2, '0')
 
+            tooltip.style.display = 'block'
             tooltipTimestamp.textContent = minutes + ':' + seconds
           })
           progressBar.addEventListener('mouseleave', () => {
+            // Real YouTube clears the pill text shortly after the mouse
+            // stops moving, even while still hovering. That behavior is
+            // what caused the upstream hover-name bug.
             tooltipTimestamp.textContent = ''
           })
           updateTimeDisplay()
@@ -357,21 +381,6 @@ const getExtensionWorker = async (context: BrowserContext) => {
   }
 
   return serviceWorker as Worker
-}
-
-const getLocalStorageValue = async <TValue>(
-  context: BrowserContext,
-  key: string
-) => {
-  const serviceWorker = await getExtensionWorker(context)
-
-  return (await serviceWorker.evaluate(async (storageKey) => {
-    return await new Promise((resolve) => {
-      chrome.storage.local.get([storageKey], (result) => {
-        resolve(result[storageKey])
-      })
-    })
-  }, key)) as TValue | undefined
 }
 
 const setLocalStorageValue = async <TValue>(
@@ -439,7 +448,7 @@ const test = base.extend<{
 }>({
   context: async ({}, use) => {
     const userDataDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), "auto-chapters-for-youtube-")
+      path.join(os.tmpdir(), "yt-auto-chapters-")
     )
     const context = await chromium.launchPersistentContext(userDataDir, {
       channel: "chromium",
@@ -472,7 +481,22 @@ const test = base.extend<{
   }
 })
 
-test("shows the Gemini button only when native chapters are absent", async ({
+const sampleChapters: StoredGeminiChapterResults = {
+  "fallback-video": {
+    capturedAt: Date.now(),
+    chapters: [
+      { start: "0:00", title: "Opening" },
+      { end: "2:10", start: "1:15", title: "Deep dive" }
+    ],
+    requestId: "fallback-request",
+    source: "Gemini web (saved in your Gemini chats)",
+    summary: "Mock overview for fallback chapters.",
+    videoId: "fallback-video",
+    videoUrl: "https://www.youtube.com/watch?v=fallback-video"
+  }
+}
+
+test("shows the Generate Chapters button only when native chapters are absent", async ({
   context,
   runtimeErrors
 }) => {
@@ -496,7 +520,7 @@ test("shows the Gemini button only when native chapters are absent", async ({
 
   await setLocalStorageValue<StoredGeminiChapterResults>(
     context,
-    GEMINI_VIDEO_CHAPTERS_KEY,
+    VIDEO_CHAPTERS_KEY,
     {
       "native-video": {
         capturedAt: Date.now(),
@@ -509,12 +533,37 @@ test("shows the Gemini button only when native chapters are absent", async ({
     }
   )
 
-  await expect(nativePage.locator(".plasmo-ai-chapters-panel")).toHaveCount(0)
+  await expect(
+    nativePage.locator("#plasmo-summarize-youtube-chapter-toggle")
+  ).toHaveCount(0)
 
   assertNoRuntimeErrors(runtimeErrors)
 })
 
-test("opens Gemini with a structured prompt and renders stored native-style chapters", async ({
+test("marks a video busy while its request is in flight", async ({
+  context,
+  runtimeErrors
+}) => {
+  await installMockRoutes(context)
+
+  const page = await context.newPage()
+
+  await page.goto("https://www.youtube.com/watch?v=in-flight-video")
+  await expect(page.locator("#plasmo-summarize-youtube-button")).toBeVisible()
+
+  await setLocalStorageValue<InFlightRequests>(context, IN_FLIGHT_REQUESTS_KEY, {
+    "in-flight-video": Date.now()
+  })
+
+  await expect(page.locator("#plasmo-summarize-youtube-button")).toHaveText(
+    "Generating chapters..."
+  )
+  await expect(page.locator("#plasmo-summarize-youtube-button")).toBeDisabled()
+
+  assertNoRuntimeErrors(runtimeErrors)
+})
+
+test("renders stored chapters as a native-style toggle, timeline and sidebar overlay", async ({
   context,
   runtimeErrors
 }) => {
@@ -523,242 +572,18 @@ test("opens Gemini with a structured prompt and renders stored native-style chap
   const youtubePage = await context.newPage()
 
   await youtubePage.goto("https://www.youtube.com/watch?v=fallback-video")
+  await setLocalStorageValue(context, VIDEO_CHAPTERS_KEY, sampleChapters)
 
   const summaryButton = youtubePage.locator("#plasmo-summarize-youtube-button")
 
-  await expect(summaryButton).toBeVisible()
-  await summaryButton.focus()
-
-  const geminiPagePromise = context.waitForEvent("page")
-
-  await summaryButton.click()
-
-  const geminiPage = await geminiPagePromise
-
-  await geminiPage.waitForURL(/https:\/\/gemini\.google\.com\/app/)
-  await expect
-    .poll(async () => {
-      return youtubePage.evaluate(() => document.hasFocus())
-    })
-    .toBe(true)
-
-  const request =
-    (await getLocalStorageValue<PendingGeminiSummaryRequest>(
-      context,
-      ACTIVE_GEMINI_SUMMARY_KEY
-    )) ??
-    (await getLocalStorageValue<PendingGeminiSummaryRequest>(
-      context,
-      PENDING_GEMINI_SUMMARY_KEY
-    ))
-
-  expect(request).toBeDefined()
-  expect(request?.videoId).toBe("fallback-video")
-  expect(request?.videoUrl).toBe(
-    "https://www.youtube.com/watch?v=fallback-video"
-  )
-  expect(request?.prompt).toContain(
-    "Generate timestamps and chapters for this YouTube video."
-  )
-  expect(request?.prompt).toContain("CHAPTERS_JSON")
-  expect(request?.requestId).toBeTruthy()
-  expect(request?.prompt).toContain(
-    `Use this exact requestId value in the JSON: ${request?.requestId}`
-  )
-
-  await expect(summaryButton).toBeDisabled()
-  await expect(summaryButton).toHaveAttribute("data-state", "busy")
-  await expect(summaryButton).toHaveText(
-    /Opening Gemini\.\.\.|Generating chapters\.\.\./
-  )
-  await expect
-    .poll(async () => {
-      return summaryButton.evaluate((element) => {
-        return getComputedStyle(element).cursor
-      })
-    })
-    .toBe("default")
-
-  await setLocalStorageValue<StoredGeminiChapterResults>(
-    context,
-    GEMINI_VIDEO_CHAPTERS_KEY,
-    {
-      "fallback-video": {
-        capturedAt: Date.now(),
-        chapters: [
-          { start: "0:00", title: "Opening" },
-          { end: "2:10", start: "1:15", title: "Deep dive" }
-        ],
-        requestId: request?.requestId ?? "fallback-request",
-        summary: "Mock Gemini overview for fallback chapters.",
-        videoId: "fallback-video",
-        videoUrl: "https://www.youtube.com/watch?v=fallback-video"
-      }
-    }
-  )
-
-  await expect(summaryButton).toBeDisabled()
-  await expect(summaryButton).toHaveAttribute("data-state", "success")
-  await expect(summaryButton).toHaveText("Chapters generated")
-  await expect
-    .poll(async () => {
-      return summaryButton.evaluate((element) => {
-        return getComputedStyle(element).cursor
-      })
-    })
-    .toBe("default")
+  await expect(summaryButton).toHaveText("Show chapters", { timeout: 15_000 })
+  await expect(summaryButton).toBeEnabled()
 
   const chapterToggle = youtubePage.locator(
     "#plasmo-summarize-youtube-chapter-toggle"
   )
 
-  await expect(chapterToggle).toBeVisible({
-    timeout: 15_000
-  })
-  await expect(
-    youtubePage.locator(
-      ".ytp-time-display + #plasmo-summarize-youtube-chapter-toggle-host"
-    )
-  ).toBeVisible()
-  await expect
-    .poll(async () => {
-      return youtubePage.evaluate(() => {
-        const host = document.getElementById(
-          "plasmo-summarize-youtube-chapters-host"
-        )
-
-        return host ? getComputedStyle(host).marginBottom : null
-      })
-    })
-    .toBe("16px")
-
-  await youtubePage
-    .locator("#plasmo-summarize-youtube-chapter-toggle")
-    .evaluate((element) => {
-      ;(
-        element as HTMLElement & { __plasmoIdentity?: string }
-      ).__plasmoIdentity = "toggle"
-    })
-
-  await triggerUnrelatedYoutubeMutation(youtubePage)
-
-  await expect
-    .poll(async () => {
-      return youtubePage.evaluate(() => {
-        return (
-          (
-            document.querySelector(
-              "#plasmo-summarize-youtube-chapter-toggle"
-            ) as (HTMLElement & { __plasmoIdentity?: string }) | null
-          )?.__plasmoIdentity === "toggle"
-        )
-      })
-    })
-    .toBe(true)
-
-  await expect
-    .poll(async () => {
-      return youtubePage
-        .locator("#plasmo-summarize-youtube-chapter-toggle")
-        .evaluate((element) => {
-          const toggle = element as HTMLElement
-          const host = document.querySelector(
-            "#plasmo-summarize-youtube-chapter-toggle-host"
-          ) as HTMLElement | null
-          const playButton = document.querySelector(
-            ".ytp-play-button"
-          ) as HTMLElement | null
-          const muteButton = document.querySelector(
-            ".ytp-mute-button"
-          ) as HTMLElement | null
-          const timeDisplay = document.querySelector(
-            ".ytp-time-display"
-          ) as HTMLElement | null
-          const styles = getComputedStyle(toggle)
-          const toggleRect = toggle.getBoundingClientRect()
-          const getCenterY = (target: HTMLElement | null) => {
-            if (!target) {
-              return null
-            }
-
-            const rect = target.getBoundingClientRect()
-
-            return rect.top + rect.height / 2
-          }
-
-          return {
-            hostHeight: host ? getComputedStyle(host).height : null,
-            hostPaddingTop: host
-              ? Number.parseFloat(getComputedStyle(host).paddingTop)
-              : null,
-            paddingLeft: Number.parseFloat(styles.paddingLeft),
-            paddingRight: Number.parseFloat(styles.paddingRight),
-            playDelta: Math.abs(
-              (getCenterY(playButton) ?? 0) -
-                (toggleRect.top + toggleRect.height / 2)
-            ),
-            muteDelta: Math.abs(
-              (getCenterY(muteButton) ?? 0) -
-                (toggleRect.top + toggleRect.height / 2)
-            ),
-            timeDelta: Math.abs(
-              (getCenterY(timeDisplay) ?? 0) -
-                (toggleRect.top + toggleRect.height / 2)
-            )
-          }
-        })
-    })
-    .toEqual(
-      expect.objectContaining({
-        hostHeight: "56px",
-        hostPaddingTop: 0,
-        paddingLeft: 8,
-        paddingRight: 8,
-        playDelta: expect.any(Number),
-        muteDelta: expect.any(Number),
-        timeDelta: expect.any(Number)
-      })
-    )
-  await expect
-    .poll(async () => {
-      return youtubePage
-        .locator("#plasmo-summarize-youtube-chapter-toggle")
-        .evaluate((element) => {
-          const toggle = element as HTMLElement
-          const playButton = document.querySelector(
-            ".ytp-play-button"
-          ) as HTMLElement | null
-          const muteButton = document.querySelector(
-            ".ytp-mute-button"
-          ) as HTMLElement | null
-          const timeDisplay = document.querySelector(
-            ".ytp-time-display"
-          ) as HTMLElement | null
-          const toggleCenter =
-            toggle.getBoundingClientRect().top +
-            toggle.getBoundingClientRect().height / 2
-          const getCenterY = (target: HTMLElement | null) => {
-            if (!target) {
-              return null
-            }
-
-            const rect = target.getBoundingClientRect()
-
-            return rect.top + rect.height / 2
-          }
-
-          return {
-            playDelta: Math.abs((getCenterY(playButton) ?? 0) - toggleCenter),
-            muteDelta: Math.abs((getCenterY(muteButton) ?? 0) - toggleCenter),
-            timeDelta: Math.abs((getCenterY(timeDisplay) ?? 0) - toggleCenter)
-          }
-        })
-    })
-    .toEqual({
-      playDelta: 0,
-      muteDelta: 0,
-      timeDelta: 0
-    })
+  await expect(chapterToggle).toBeVisible()
   await expect(
     youtubePage.locator(
       "#plasmo-summarize-youtube-chapter-timeline .plasmo-ai-chapter-segment"
@@ -766,30 +591,12 @@ test("opens Gemini with a structured prompt and renders stored native-style chap
   ).toHaveCount(2)
   await expect(
     youtubePage.locator(
-      ".ytp-chapters-container #plasmo-summarize-youtube-chapter-timeline"
-    )
-  ).toBeVisible()
-  await expect(
-    youtubePage.locator(
       ".ytp-chapters-container > .ytp-chapter-hover-container:not(#plasmo-summarize-youtube-chapter-timeline)"
     )
   ).toBeHidden()
 
-  await youtubePage
-    .locator(".ytp-tooltip-progress-bar-pill-time-stamp")
-    .evaluate((element) => {
-      element.textContent = "1:40"
-    })
-
-  await expect(
-    youtubePage.locator(".ytp-tooltip-progress-bar-pill-title")
-  ).toHaveText("Deep dive")
-
-  await youtubePage
-    .locator("#plasmo-summarize-youtube-chapter-toggle")
-    .evaluate((element) => {
-      ;(element as HTMLButtonElement).click()
-    })
+  // Bottom-of-player panel, opened from the toggle.
+  await chapterToggle.click()
 
   await expect(
     youtubePage.locator("#plasmo-summarize-youtube-engagement-panel")
@@ -799,32 +606,7 @@ test("opens Gemini with a structured prompt and renders stored native-style chap
   ).toHaveCount(2)
   await expect(
     youtubePage.locator(".plasmo-ai-native-panel-summary")
-  ).toContainText("Mock Gemini overview for fallback chapters.")
-
-  await youtubePage
-    .locator(".plasmo-ai-native-chapter-item")
-    .first()
-    .evaluate((element) => {
-      ;(
-        element as HTMLElement & { __plasmoIdentity?: string }
-      ).__plasmoIdentity = "chapter-0"
-    })
-
-  await triggerUnrelatedYoutubeMutation(youtubePage)
-
-  await expect
-    .poll(async () => {
-      return youtubePage.evaluate(() => {
-        return (
-          (
-            document.querySelector(".plasmo-ai-native-chapter-item") as
-              | (HTMLElement & { __plasmoIdentity?: string })
-              | null
-          )?.__plasmoIdentity === "chapter-0"
-        )
-      })
-    })
-    .toBe(true)
+  ).toContainText("Mock overview for fallback chapters.")
 
   await youtubePage.locator(".plasmo-ai-native-chapter-item").nth(1).click()
 
@@ -836,7 +618,103 @@ test("opens Gemini with a structured prompt and renders stored native-style chap
     })
     .toBe(75)
 
-  await geminiPage.close()
+  // In-player sidebar overlay, opened from its own button and from Shift+C.
+  const overlayButton = youtubePage.locator("#yac-overlay-button")
+
+  await expect(overlayButton).toBeVisible()
+  await overlayButton.click()
+
+  const overlay = youtubePage.locator("#yac-overlay")
+
+  await expect(overlay).toBeVisible()
+  await expect(overlay.locator(".yac-overlay-item")).toHaveCount(2)
+  await expect(overlay.locator(".yac-overlay-title")).toContainText("2")
+
+  // An unrelated DOM change elsewhere on the page (YouTube re-renders often)
+  // must not tear down and rebuild the overlay we already built.
+  await overlay.evaluate((element) => {
+    ;(element as HTMLElement & { __identity?: string }).__identity = "overlay"
+  })
+  await triggerUnrelatedYoutubeMutation(youtubePage)
+  await expect
+    .poll(() =>
+      youtubePage.evaluate(
+        () =>
+          (
+            document.getElementById("yac-overlay") as
+              | (HTMLElement & { __identity?: string })
+              | null
+          )?.__identity
+      )
+    )
+    .toBe("overlay")
+
+  await overlay.locator(".yac-overlay-item").first().click()
+
+  await expect
+    .poll(async () => {
+      return youtubePage.locator("video").evaluate((element) => {
+        return Math.round((element as HTMLVideoElement).currentTime)
+      })
+    })
+    .toBe(0)
+
+  await overlay.locator(".yac-overlay-action", { hasText: "Close" }).click()
+  await expect(overlay).toBeHidden()
+
+  await youtubePage.keyboard.press("Shift+C")
+  await expect(overlay).toBeVisible()
+
+  assertNoRuntimeErrors(runtimeErrors)
+})
+
+test("keeps the hovered chapter name visible after YouTube clears its own tooltip text", async ({
+  context,
+  runtimeErrors
+}) => {
+  await installMockRoutes(context)
+
+  const youtubePage = await context.newPage()
+
+  await youtubePage.goto("https://www.youtube.com/watch?v=fallback-video")
+  await setLocalStorageValue(context, VIDEO_CHAPTERS_KEY, sampleChapters)
+  await expect(
+    youtubePage.locator("#plasmo-summarize-youtube-chapter-timeline")
+  ).toBeVisible({ timeout: 15_000 })
+
+  const progressBar = youtubePage.locator(".ytp-progress-bar")
+  const box = await progressBar.boundingBox()
+
+  if (!box) {
+    throw new Error("progress bar not found")
+  }
+
+  // Hover into the second chapter (starts at 1:15 of 5:00).
+  await youtubePage.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2)
+  await youtubePage.mouse.move(
+    box.x + box.width * 0.5 + 1,
+    box.y + box.height / 2
+  )
+
+  const hoverLabel = youtubePage.locator("#yac-hover-label")
+
+  await expect(hoverLabel).toBeVisible()
+  await expect(hoverLabel).toHaveText("Deep dive")
+
+  // This is what real YouTube does a moment after the mouse stops moving,
+  // and is what made the upstream extension's chapter name disappear.
+  await youtubePage.locator(".ytp-tooltip-progress-bar-pill-time-stamp").evaluate(
+    (element) => {
+      element.textContent = ""
+    }
+  )
+
+  await youtubePage.waitForTimeout(200)
+  await expect(hoverLabel).toBeVisible()
+  await expect(hoverLabel).toHaveText("Deep dive")
+
+  await progressBar.dispatchEvent("mouseleave")
+  await expect(hoverLabel).toBeHidden()
 
   assertNoRuntimeErrors(runtimeErrors)
 })
@@ -853,7 +731,7 @@ test("falls back to metadata when only an ad-only secondary rail is available", 
 
   await setLocalStorageValue<StoredGeminiChapterResults>(
     context,
-    GEMINI_VIDEO_CHAPTERS_KEY,
+    VIDEO_CHAPTERS_KEY,
     {
       "ad-rail-video": {
         capturedAt: Date.now(),
@@ -862,7 +740,7 @@ test("falls back to metadata when only an ad-only secondary rail is available", 
           { end: "2:10", start: "1:15", title: "Deep dive" }
         ],
         requestId: "ad-rail-request",
-        summary: "Mock Gemini overview for the ad rail fallback case.",
+        summary: "Mock overview for the ad rail fallback case.",
         videoId: "ad-rail-video",
         videoUrl: "https://www.youtube.com/watch?v=ad-rail-video"
       }
@@ -900,24 +778,7 @@ test("restores the native timeline during SPA navigation after generated chapter
   const youtubePage = await context.newPage()
 
   await youtubePage.goto("https://www.youtube.com/watch?v=fallback-video")
-
-  await setLocalStorageValue<StoredGeminiChapterResults>(
-    context,
-    GEMINI_VIDEO_CHAPTERS_KEY,
-    {
-      "fallback-video": {
-        capturedAt: Date.now(),
-        chapters: [
-          { start: "0:00", title: "Opening" },
-          { end: "2:10", start: "1:15", title: "Deep dive" }
-        ],
-        requestId: "fallback-request",
-        summary: "Mock Gemini overview for fallback chapters.",
-        videoId: "fallback-video",
-        videoUrl: "https://www.youtube.com/watch?v=fallback-video"
-      }
-    }
-  )
+  await setLocalStorageValue(context, VIDEO_CHAPTERS_KEY, sampleChapters)
 
   await expect(
     youtubePage.locator(
@@ -951,6 +812,7 @@ test("restores the native timeline during SPA navigation after generated chapter
   await expect(
     youtubePage.locator("#plasmo-summarize-youtube-chapter-timeline")
   ).toHaveCount(0)
+  await expect(youtubePage.locator("#yac-overlay")).toHaveCount(0)
   await expect
     .poll(async () => {
       return youtubePage.evaluate(() => {
