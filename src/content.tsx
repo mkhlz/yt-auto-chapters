@@ -498,20 +498,42 @@ const injectButtonStyles = () => {
       font: 400 14px/1.35 "Roboto", "Arial", sans-serif;
     }
 
+    /* A fixed spot on the player, not a flex sibling in .ytp-right-controls,
+       so other extensions inserting or resizing their own buttons there
+       (SponsorBlock's segment-skip button, for one) can't shove this one
+       out from under the mouse. */
     #${OVERLAY_BUTTON_ID} {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 65;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      flex: 0 0 auto;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: rgba(15, 15, 15, 0.65);
+      opacity: 1;
+      transition: opacity 160ms ease;
+    }
+
+    /* Follow YouTube's own control-fade so this doesn't linger over the
+       video once the native controls have hidden themselves. */
+    #movie_player.ytp-autohide #${OVERLAY_BUTTON_ID} {
+      opacity: 0;
+      pointer-events: none;
     }
 
     #${OVERLAY_BUTTON_ID} svg {
-      width: 24px;
-      height: 24px;
+      width: 20px;
+      height: 20px;
     }
 
-    #${OVERLAY_BUTTON_ID}[aria-pressed="true"] svg {
-      fill: #ff4e45;
+    #${OVERLAY_BUTTON_ID}[aria-pressed="true"] {
+      background: rgba(255, 0, 51, 0.7);
     }
   `
 
@@ -1837,7 +1859,13 @@ const createOverlayButton = () => {
   // Plain list icon, drawn here rather than borrowed from YouTube.
   button.innerHTML =
     '<svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg>'
-  button.addEventListener("click", () => setOverlayVisibility(!overlayOpen))
+  button.addEventListener("click", (event) => {
+    // Sits directly on the player now, not in a controls row YouTube already
+    // treats as click-safe, so stop this from also toggling play/pause.
+    event.stopPropagation()
+    setOverlayVisibility(!overlayOpen)
+  })
+  isolateFromPlayer(button)
 
   return button
 }
@@ -1876,10 +1904,14 @@ const mountOverlay = (
     player.append(existing)
   }
 
-  const rightControls = player.querySelector<HTMLElement>(".ytp-right-controls")
-
-  if (rightControls && !document.getElementById(OVERLAY_BUTTON_ID)) {
-    rightControls.prepend(createOverlayButton())
+  // Deliberately not mounted into .ytp-right-controls: that row is shared
+  // with other extensions (SponsorBlock's segment-skip button, for one), and
+  // any of them inserting or resizing a sibling on hover reflows every button
+  // after it, including ours, moving the click target out from under the
+  // mouse. A button that isn't a flex sibling of theirs can't be displaced by
+  // them, so it gets its own fixed spot on the player instead.
+  if (!document.getElementById(OVERLAY_BUTTON_ID)) {
+    player.append(createOverlayButton())
   }
 }
 

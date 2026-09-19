@@ -147,9 +147,10 @@ const chapterRules = (options: {
     "- The first chapter starts at 0:00.",
     "- Start a new chapter where the topic actually changes. Use the speech and what is on screen, and put each start time at the moment the new topic begins.",
     "- Aim for one chapter every 2 to 6 minutes, fewer for short videos. Never pad with filler chapters.",
-    "- Titles are short (2 to 8 words), specific to what is discussed, and written in the language spoken in the video. No numbering, no emojis.",
+    "- Titles are short (2 to 8 words) and specific to what is discussed. No numbering, no emojis.",
+    "- Write titles and the summary in English, always, even when the video is in another language. Translate the meaning; do not transliterate.",
     "- Timestamps use M:SS, or H:MM:SS once past one hour.",
-    "- summary is 2 to 3 plain sentences about the whole video.",
+    "- summary is 2 to 3 plain sentences about the whole video, in English.",
     "- If you cannot follow the video well enough to place chapters, return an empty chapters array instead of guessing."
   ].filter(Boolean)
 }
