@@ -1825,6 +1825,12 @@ const handleOutsideOverlayClick = (event: MouseEvent) => {
     return
   }
 
+  // This runs in the capture phase, before the click would otherwise reach
+  // YouTube's own player click handler (play/pause toggle). Consume it here
+  // so the same click that closes the sidebar doesn't also pause the video;
+  // a second click is enough to act on the player again.
+  event.stopPropagation()
+  event.preventDefault()
   setOverlayVisibility(false)
 }
 

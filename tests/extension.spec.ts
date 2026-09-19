@@ -315,6 +315,14 @@ const createYoutubeHtml = (options: {
 
           video.addEventListener('timeupdate', updateTimeDisplay)
           video.addEventListener('seeking', updateTimeDisplay)
+          // Real YouTube toggles play/pause on a click anywhere on the
+          // player. Track how many times that's happened so a test can
+          // confirm a click meant to close the sidebar didn't also reach it.
+          document.querySelector('.html5-video-player').addEventListener('click', () => {
+            video.dataset.playToggleCount = String(
+              Number(video.dataset.playToggleCount || '0') + 1
+            )
+          })
           progressBar.addEventListener('mousemove', (event) => {
             const rect = progressBar.getBoundingClientRect()
             const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
@@ -669,8 +677,19 @@ test("renders stored chapters as a native-style toggle, timeline and sidebar ove
   await overlay.locator(".yac-overlay-summary").click()
   await expect(overlay).toBeVisible()
 
-  await youtubePage.locator("#description").click()
+  // Click on the video itself: inside the player, outside the sidebar. This
+  // is the exact case that used to also toggle play/pause underneath, since
+  // the same click reached YouTube's own player click handler.
+  const video = youtubePage.locator("video")
+  const readToggleCount = () =>
+    video.evaluate(
+      (element) => (element as HTMLElement).dataset.playToggleCount ?? "0"
+    )
+  const toggleCountBefore = await readToggleCount()
+
+  await video.click({ position: { x: 5, y: 5 } })
   await expect(overlay).toBeHidden()
+  expect(await readToggleCount()).toBe(toggleCountBefore)
 
   assertNoRuntimeErrors(runtimeErrors)
 })
