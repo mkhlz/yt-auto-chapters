@@ -32,17 +32,31 @@ const extensionPath = path.join(projectRoot, "build", "chrome-mv3-prod")
 
 const createYoutubeHtml = (options: {
   adOnlySecondaryRail?: boolean
-  nativeTimestamps: boolean
+  // Native chapters as plain description timestamp links (each on its own
+  // line, as a real creator would write them).
+  nativeTimestamps?: boolean
+  // Native chapters as YouTube's own chapter panel markup, matching what a
+  // real video with proper chapters actually renders.
+  nativeMacroMarkers?: boolean
 }) => {
   const description = options.nativeTimestamps
     ? `
-      <div id="description">
-        <a href="?t=0">0:00</a>
-        <a href="?t=60">1:00</a>
-        <a href="?t=120">2:00</a>
-      </div>
+      <div id="description">0:00 Intro<br>1:00 Getting started<br>2:00 Wrapping up</div>
     `
     : '<div id="description">No native timestamps on this mock video.</div>'
+
+  const macroMarkers = options.nativeMacroMarkers
+    ? `
+      <ytd-macro-markers-list-renderer>
+        <ytd-macro-markers-list-item-renderer>
+          <div id="details"><h3>Cold open</h3><div id="time">0:00</div></div>
+        </ytd-macro-markers-list-item-renderer>
+        <ytd-macro-markers-list-item-renderer>
+          <div id="details"><h3>The main event</h3><div id="time">1:15</div></div>
+        </ytd-macro-markers-list-item-renderer>
+      </ytd-macro-markers-list-renderer>
+    `
+    : ""
 
   const secondaryMarkup = options.adOnlySecondaryRail
     ? `
@@ -266,6 +280,7 @@ const createYoutubeHtml = (options: {
         <div id="meta-contents"></div>
         ${secondaryMarkup}
         ${description}
+        ${macroMarkers}
         <script>
           if (!customElements.get('ytd-engagement-panel-section-list-renderer')) {
             customElements.define(
@@ -350,12 +365,12 @@ const installMockRoutes = async (context: BrowserContext) => {
   await context.route("https://www.youtube.com/watch**", async (route) => {
     const url = new URL(route.request().url())
     const videoId = url.searchParams.get("v")
-    const nativeTimestamps = videoId === "native-video"
 
     await route.fulfill({
       body: createYoutubeHtml({
         adOnlySecondaryRail: videoId === "ad-rail-video",
-        nativeTimestamps
+        nativeMacroMarkers: videoId === "native-markers-video",
+        nativeTimestamps: videoId === "native-video"
       }),
       contentType: "text/html"
     })
@@ -544,6 +559,63 @@ test("shows the Generate Chapters button only when native chapters are absent", 
   await expect(
     nativePage.locator("#plasmo-summarize-youtube-chapter-toggle")
   ).toHaveCount(0)
+
+  assertNoRuntimeErrors(runtimeErrors)
+})
+
+test("reads the creator's own chapters into the sidebar on videos that already have them", async ({
+  context,
+  runtimeErrors
+}) => {
+  await installMockRoutes(context)
+
+  const page = await context.newPage()
+
+  await page.goto("https://www.youtube.com/watch?v=native-markers-video")
+
+  // No AI button, no seek bar segments or panel of ours: YouTube's own
+  // versions of those are already there and already correct.
+  await expect(
+    page.locator("#plasmo-summarize-youtube-button")
+  ).toHaveCount(0)
+  await expect(
+    page.locator("#plasmo-summarize-youtube-chapter-timeline")
+  ).toHaveCount(0)
+  await expect(
+    page.locator("#plasmo-summarize-youtube-chapters-host")
+  ).toHaveCount(0)
+
+  // The sidebar is the one thing that's genuinely additive here.
+  const overlayButton = page.locator("#yac-overlay-button")
+
+  await expect(overlayButton).toBeVisible({ timeout: 15_000 })
+  await overlayButton.click()
+
+  const overlay = page.locator("#yac-overlay")
+
+  await expect(overlay).toBeVisible()
+  await expect(overlay.locator(".yac-overlay-item")).toHaveCount(2)
+  await expect(overlay.locator(".yac-overlay-item").first()).toContainText(
+    "Cold open"
+  )
+  await expect(
+    overlay.locator(".yac-overlay-item").nth(1)
+  ).toContainText("The main event")
+
+  // Nothing to regenerate for the creator's own chapters.
+  await expect(
+    overlay.locator(".yac-overlay-action", { hasText: "Regenerate" })
+  ).toHaveCount(0)
+
+  await overlay.locator(".yac-overlay-item").nth(1).click()
+
+  await expect
+    .poll(async () => {
+      return page.locator("video").evaluate((element) => {
+        return Math.round((element as HTMLVideoElement).currentTime)
+      })
+    })
+    .toBe(75)
 
   assertNoRuntimeErrors(runtimeErrors)
 })

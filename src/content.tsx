@@ -5,6 +5,8 @@ import {
   extractYoutubeVideoId,
   IN_FLIGHT_REQUESTS_KEY,
   IN_FLIGHT_TTL_MS,
+  normalizeGeminiChapters,
+  normalizeTimestamp,
   parseTimestampToSeconds,
   SAFE_MAX_VIDEO_SECONDS,
   VIDEO_CHAPTERS_KEY,
@@ -776,6 +778,84 @@ const hasNativeYoutubeChapters = () => {
 
       return Boolean(match && !isExtensionManagedNode(match))
     }) || hasDescriptionTimestampLinks()
+  )
+}
+
+// Reads the creator's own chapters back out of YouTube's own UI, for the
+// sidebar on videos that already have real chapters. The seek bar and the
+// panel under the video are left alone entirely on these videos — YouTube's
+// own versions of both are already there and already correct; only the
+// sidebar is genuinely additive (one click away, works in fullscreen).
+const extractNativeChaptersFromMarkers = (): GeminiChapter[] => {
+  const chapters: GeminiChapter[] = []
+
+  for (const item of Array.from(
+    document.querySelectorAll("ytd-macro-markers-list-item-renderer")
+  )) {
+    const timeText = item
+      .querySelector<HTMLElement>("#details #time, #time")
+      ?.textContent?.trim()
+    const titleText = item
+      .querySelector<HTMLElement>("#details h3")
+      ?.textContent?.trim()
+    const start = timeText ? normalizeTimestamp(timeText) : null
+
+    if (!start || !titleText) {
+      continue
+    }
+
+    chapters.push({ start, title: titleText })
+  }
+
+  return chapters
+}
+
+// Fallback for videos where chapters exist only as plain timestamp links in
+// the description (never promoted to YouTube's own native chapter feature),
+// which is how hasDescriptionTimestampLinks recognizes them too. Each
+// qualifying line is assumed to read like "0:00 Intro" or "0:00 - Intro".
+const DESCRIPTION_TIMESTAMP_LINE = /^(\d{1,2}:)?\d{1,2}:\d{2}\b/
+
+const extractNativeChaptersFromDescription = (): GeminiChapter[] => {
+  const description = document.querySelector<HTMLElement>(
+    "#description, ytd-watch-metadata #description-inline-expander, ytd-text-inline-expander#description-inline-expander"
+  )
+
+  if (!description) {
+    return []
+  }
+
+  const chapters: GeminiChapter[] = []
+
+  for (const rawLine of (description.innerText ?? "").split("\n")) {
+    const line = rawLine.trim()
+    const match = line.match(DESCRIPTION_TIMESTAMP_LINE)
+
+    if (!match) {
+      continue
+    }
+
+    const start = normalizeTimestamp(match[0])
+    const title = line
+      .slice(match[0].length)
+      .replace(/^[\s\-–—:|]+/, "")
+      .trim()
+
+    if (!start || !title) {
+      continue
+    }
+
+    chapters.push({ start, title })
+  }
+
+  return chapters
+}
+
+const extractNativeChapters = () => {
+  const fromMarkers = extractNativeChaptersFromMarkers()
+
+  return normalizeGeminiChapters(
+    fromMarkers.length > 0 ? fromMarkers : extractNativeChaptersFromDescription()
   )
 }
 
@@ -1956,13 +2036,18 @@ const createOverlay = (
   chapters: ResolvedGeminiChapter[],
   summary: string,
   metadata: ChapterMetadata | undefined,
-  legacySource: string
+  legacySource: string,
+  // "native" chapters are the creator's own, read out of YouTube's own UI —
+  // there's nothing to regenerate, so that action doesn't apply.
+  kind: "generated" | "native"
 ) => {
-  const source = describeChapterResultForTooltip(metadata, legacySource)
+  const source =
+    kind === "native"
+      ? "Provided in the video's own chapters"
+      : describeChapterResultForTooltip(metadata, legacySource)
   const overlay = document.createElement("div")
   const header = document.createElement("div")
   const title = document.createElement("h2")
-  const regenerate = document.createElement("button")
   const close = document.createElement("button")
   // Summary and the chapter list scroll together as one area, so a long
   // summary doesn't eat most of the panel and leave barely any room to see
@@ -1981,22 +2066,28 @@ const createOverlay = (
   body.className = "yac-overlay-body"
   list.className = "yac-overlay-list"
 
-  regenerate.type = "button"
-  regenerate.className = "yac-overlay-action"
-  regenerate.textContent = "Regenerate"
-  regenerate.title = "Ask the model again for this video"
-  regenerate.addEventListener("click", () => {
-    if (window.confirm("Generate chapters for this video again?")) {
-      void requestChapters(true)
-    }
-  })
-
   close.type = "button"
   close.className = "yac-overlay-action"
   close.textContent = "Close"
   close.addEventListener("click", () => setOverlayVisibility(false))
 
-  header.append(title, regenerate, close)
+  if (kind === "generated") {
+    const regenerate = document.createElement("button")
+
+    regenerate.type = "button"
+    regenerate.className = "yac-overlay-action"
+    regenerate.textContent = "Regenerate"
+    regenerate.title = "Ask the model again for this video"
+    regenerate.addEventListener("click", () => {
+      if (window.confirm("Generate chapters for this video again?")) {
+        void requestChapters(true)
+      }
+    })
+    header.append(title, regenerate, close)
+  } else {
+    header.append(title, close)
+  }
+
   overlay.append(header)
 
   if (summary) {
@@ -2059,6 +2150,7 @@ const mountOverlay = (
   summary: string,
   metadata: ChapterMetadata | undefined,
   legacySource: string,
+  kind: "generated" | "native",
   capturedAt: string,
   videoId: string
 ) => {
@@ -2075,7 +2167,7 @@ const mountOverlay = (
     existing.dataset.capturedAt !== capturedAt ||
     existing.dataset.videoId !== videoId
   ) {
-    const overlay = createOverlay(chapters, summary, metadata, legacySource)
+    const overlay = createOverlay(chapters, summary, metadata, legacySource, kind)
 
     overlay.dataset.capturedAt = capturedAt
     overlay.dataset.videoId = videoId
@@ -2146,6 +2238,58 @@ const installKeyboardShortcut = () => {
   )
 }
 
+// Videos that already have real chapters: the Generate Chapters button stays
+// hidden (there's nothing to generate), and the seek bar and the panel under
+// the video are left alone entirely — YouTube's own versions of both are
+// already there and already correct. Only the sidebar gets mounted, reading
+// its content straight from the creator's own chapters instead of storage.
+const mountNativeChapterSidebar = (videoId: string) => {
+  document.getElementById(CHAPTER_PANEL_HOST_ID)?.remove()
+  document.getElementById(CHAPTER_TOGGLE_HOST_ID)?.remove()
+  document.getElementById(CHAPTER_TIMELINE_ID)?.remove()
+  restoreGeneratedTimelineBaseSegments()
+
+  const nativeChapters = extractNativeChapters()
+  const resolvedChapters = resolveGeminiChapters(
+    nativeChapters,
+    getVideoDurationSeconds()
+  )
+
+  if (resolvedChapters.length === 0) {
+    // hasNativeYoutubeChapters said yes but extraction came up empty (an
+    // unrecognized markup shape, most likely) — nothing to show, so don't
+    // leave a stale sidebar from a previous video mounted.
+    removeOverlay()
+    unbindGeneratedChapterSync()
+    unbindGeneratedChapterHoverSync()
+    unbindGeneratedChapterTooltipSync()
+
+    return
+  }
+
+  injectButtonStyles()
+
+  // A hover label and a duplicate set of seek bar segments would only
+  // compete with YouTube's own native hover preview for these videos, which
+  // already shows chapter names correctly on its own.
+  unbindGeneratedChapterHoverSync()
+  unbindGeneratedChapterTooltipSync()
+
+  mountOverlay(
+    resolvedChapters,
+    "",
+    undefined,
+    "",
+    "native",
+    // Stable across remounts of the same video with the same chapters, so
+    // this isn't rebuilt from scratch on every unrelated DOM mutation
+    // nearby.
+    `native:${videoId}:${resolvedChapters.length}:${resolvedChapters[0]?.start ?? ""}`,
+    videoId
+  )
+  bindGeneratedChapterSync(resolvedChapters)
+}
+
 const mountGeneratedChapterPanel = async () => {
   const mountSequence = ++generatedChapterMountSequence
 
@@ -2161,12 +2305,18 @@ const mountGeneratedChapterPanel = async () => {
 
   const videoId = getCurrentYoutubeVideoId()
 
-  if (!videoId || hasNativeYoutubeChapters()) {
+  if (!videoId) {
     generatedChapterPanelOpen = false
     removeGeneratedChapterUi()
     unbindGeneratedChapterSync()
     unbindGeneratedChapterHoverSync()
     unbindGeneratedChapterTooltipSync()
+
+    return
+  }
+
+  if (hasNativeYoutubeChapters()) {
+    mountNativeChapterSidebar(videoId)
 
     return
   }
@@ -2353,6 +2503,7 @@ const mountGeneratedChapterPanel = async () => {
     chapterResult.summary,
     chapterResult.metadata,
     chapterResult.source ?? "",
+    "generated",
     capturedAt,
     videoId
   )
