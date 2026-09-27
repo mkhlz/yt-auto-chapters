@@ -536,7 +536,15 @@ const injectButtonStyles = () => {
       padding: 0;
       border: 0;
       border-radius: 50%;
-      background: rgba(15, 15, 15, 0.65);
+      background: rgba(15, 15, 15, 0.8);
+      /* A light ring plus a shadow, not just a dark fill: on a dark scene a
+         dark 65%-opacity circle all but disappeared (found by testing on an
+         actual video — a wide, mostly-dark lecture shot). The ring keeps it
+         visible against dark video content; the fill keeps it visible
+         against light content; the shadow separates it from either. */
+      box-shadow:
+        0 0 0 1.5px rgba(255, 255, 255, 0.55),
+        0 1px 5px rgba(0, 0, 0, 0.55);
       opacity: 1;
       transition: opacity 160ms ease;
     }
