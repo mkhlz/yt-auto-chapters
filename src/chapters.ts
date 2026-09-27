@@ -194,7 +194,17 @@ export type WebJobResultMessage = {
         requestId: string
         summary: string
       }
-    | { error: string; ok: false; requestId: string }
+    | {
+        error: string
+        // True only for failures the user can do something about by
+        // looking at the actual page (not signed in, an unrecognized
+        // layout). Gemini answering but refusing/erroring is fully
+        // explained by the error text already, so that case leaves this
+        // unset and the window just closes like a normal run.
+        keepWindowOpen?: boolean
+        ok: false
+        requestId: string
+      }
   type: "WEB_JOB_RESULT"
 }
 

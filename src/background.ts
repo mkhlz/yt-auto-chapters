@@ -280,6 +280,13 @@ const runWebNow = async (
   let tabId: number | null = null
   let windowId: number | null = null
   let timeout: ReturnType<typeof setTimeout> | undefined
+  // Defaults to true: covers every failure that never produced a structured
+  // result at all (window creation itself failing, this function's own
+  // timeout firing, the window being closed from outside) — there's nothing
+  // else to go on for those except showing whatever state the page is
+  // actually in. A structured result overrides this explicitly, one way or
+  // the other, before it's ever thrown further.
+  let restoreWindowOnExit = true
 
   try {
     const result = await new Promise<WebJobResultMessage["payload"]>(
@@ -321,10 +328,19 @@ const runWebNow = async (
     )
 
     if (!result.ok) {
+      // Explicit either way: Gemini answering but refusing or erroring is
+      // fully explained by the error text already reported, so that case
+      // leaves this false and the window closes like any other run. Only a
+      // failure the user could actually act on by looking at the page (not
+      // signed in, an unrecognized layout) keeps it open.
+      restoreWindowOnExit = Boolean(result.keepWindowOpen)
+
       throw new Error(result.error)
     }
 
     // Success: the chat is saved in the Gemini account, so the window can go.
+    restoreWindowOnExit = false
+
     if (settings.closeWebTab && windowId !== null) {
       await chrome.windows.remove(windowId).catch(() => undefined)
     }
@@ -335,12 +351,16 @@ const runWebNow = async (
       summary: result.summary
     }
   } catch (error) {
-    // On failure, bring the window back so the user can see what went wrong
-    // (for example a sign-in page) instead of it staying minimized forever.
     if (windowId !== null) {
-      await chrome.windows
-        .update(windowId, { focused: true, state: "normal" })
-        .catch(() => undefined)
+      if (restoreWindowOnExit) {
+        // So the user can see what went wrong (a sign-in page, for one)
+        // instead of it staying minimized with no explanation.
+        await chrome.windows
+          .update(windowId, { focused: true, state: "normal" })
+          .catch(() => undefined)
+      } else {
+        await chrome.windows.remove(windowId).catch(() => undefined)
+      }
     }
 
     throw error

@@ -32,9 +32,14 @@ bad day.
     (not a tab you'll see or a window that steals focus), asks Gemini to
     watch the video, and reads back its answer. The chat lands in your
     normal Gemini history, so it doubles as an archive of every video you've
-    run this on. If it fails, the window un-minimizes and focuses itself so
-    you can see why (sign-in wall, layout change) instead of it sitting there
-    silently.
+    run this on. The window always closes itself once it's done — on
+    success, and on a failure that's fully explained by its own error
+    message (Gemini refusing or erroring). It only stays open, un-minimized
+    and focused, for a failure you could actually do something about by
+    looking at the page yourself (a sign-in wall, a layout it doesn't
+    recognize) — see "The Gemini window not closing" below for why this
+    needed fixing at all, and why a minimized window is close to the
+    practical floor for how unobtrusive this can be made.
   - **Gemini API (your key).** Calls `generativelanguage.googleapis.com`
     directly with a key from
     [aistudio.google.com/apikey](https://aistudio.google.com/apikey), passing
@@ -135,6 +140,45 @@ aren't specific to Gemini refusing:
   nothing left to react to it — no new page activity, no storage change —
   so a truly stale in-flight state still gets re-evaluated instead of
   sitting there until something else happens to touch the page.
+
+## The Gemini window not closing
+
+Related to the bug above, and exposed by fixing it: the window is supposed
+to close itself once it's done, but the code that decided that had a bug —
+on *any* failure, it unconditionally un-minimized and focused the window
+"so the user can see what went wrong," with no way to tell that from a
+success. Before the quiescence fix, most runs either succeeded or ran out
+the multi-minute timeout, so this rarely got exercised. After it, Gemini
+refusing or erroring is caught and reported in seconds instead of minutes —
+which means this code path, and the bug in it, started running far more
+often, and a window meant only for genuinely actionable failures (not
+signed in, a layout it doesn't recognize) started popping back open for
+every ordinary refusal too, whether or not you were watching for it.
+
+Fixed by making the decision explicit instead of blanket: a structured
+result now says outright whether the window is worth keeping open (only
+"not signed in" and "couldn't find the page's own composer/send button" set
+this — a failure the user could actually act on by looking at the page),
+and everything else — success, or Gemini answering but not usefully —
+closes it the same way a normal run would.
+
+**On making it stealthier still:** the honest answer is that a minimized
+window is close to the practical floor for what a normal browser extension
+can do here. The API that would truly do better — `chrome.offscreen`, which
+creates a document with no window or tab representation in the OS at all —
+is restricted to a static HTML file bundled with the extension itself; its
+own docs are explicit that the url can't point at an arbitrary external
+site like gemini.google.com. There's no supported way to run a real,
+JS-executing page for a third-party website with zero OS-level footprint.
+The alternative that *would* have no window at all — talking to whatever
+private, undocumented API the Gemini web app itself calls, instead of
+driving its actual UI — was considered and rejected: that's automating
+around the interface rather than automating it, almost certainly against
+Gemini's terms, fragile in a way a UI change wouldn't be (an API contract
+changing silently, with no error page to notice), and a plausible way to
+get the account it runs under flagged. If the minimized window ever becomes
+the real blocker, the honest next step is the **Gemini API** method instead
+— no window at all, at the cost of needing your own key.
 
 ## Caching, so a video already done never costs another request
 

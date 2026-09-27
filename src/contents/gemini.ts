@@ -170,12 +170,14 @@ const submitPrompt = async (job: WebJob) => {
     if (looksSignedOut()) {
       await report({
         error: "Not signed in to Gemini",
+        keepWindowOpen: true,
         ok: false,
         requestId: job.requestId
       })
     } else if (Date.now() - loadedAt > COMPOSER_TIMEOUT_MS) {
       await report({
         error: "Gemini page did not show a message box",
+        keepWindowOpen: true,
         ok: false,
         requestId: job.requestId
       })
@@ -209,6 +211,7 @@ const submitPrompt = async (job: WebJob) => {
 
     await report({
       error: "Could not find Gemini's send button",
+      keepWindowOpen: true,
       ok: false,
       requestId: job.requestId
     })
