@@ -24,7 +24,6 @@ export const config: PlasmoCSConfig = {
 
 const HOVER_LABEL_ID = "yac-hover-label"
 const OVERLAY_ID = "yac-overlay"
-const OVERLAY_BUTTON_HOST_ID = "yac-overlay-button-host"
 const OVERLAY_BUTTON_ID = "yac-overlay-button"
 const SUMMARY_BUTTON_HOST_ID = "plasmo-summarize-youtube-host"
 const SUMMARY_BUTTON_ID = "plasmo-summarize-youtube-button"
@@ -520,63 +519,56 @@ const injectButtonStyles = () => {
       font: 400 14px/1.35 "Roboto", "Arial", sans-serif;
     }
 
-    /* Lives in the actions row under the video (with Like/Share/Download),
-       next to Generate Chapters when that button exists. Was a floating
-       button on the player itself; moved here because that meant fighting
-       for contrast against whatever the video currently shows (a dark scene
-       nearly hid a dark button, even with a light ring around it), on top of
-       needing to hide itself with YouTube's own control-fade. Rendered
-       against YouTube's own UI chrome instead, it doesn't have either
-       problem. */
-    #${OVERLAY_BUTTON_HOST_ID} {
-      display: inline-flex;
-      align-items: center;
-      margin-right: 8px;
-      flex: 0 0 auto;
-    }
-
+    /* Floating on the player itself, not in the actions row under the video:
+       that row needs scrolling to reach on plenty of screens, and this
+       button needs to be visible with zero scrolling, right by the video.
+       (It lived in that row briefly; moved back for exactly this reason.)
+       Labeled with text now too, since an icon alone didn't say what it
+       does. The ring plus shadow is the fix for the contrast problem a
+       floating button has that a button in the page's own UI chrome
+       doesn't: a plain dark fill nearly disappeared against a dark, still
+       video scene in testing. The ring holds up against dark video content,
+       the fill against light content, the shadow separates it from either. */
     #${OVERLAY_BUTTON_ID} {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 65;
       display: inline-flex;
       align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      padding: 0;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px 0 10px;
       border: 0;
-      border-radius: 50%;
-      background: #f2f2f2;
+      border-radius: 16px;
+      background: rgba(15, 15, 15, 0.85);
+      box-shadow:
+        0 0 0 1.5px rgba(255, 255, 255, 0.55),
+        0 1px 5px rgba(0, 0, 0, 0.55);
+      color: #fff;
+      font: 500 13px/1 "Roboto", "Arial", sans-serif;
+      white-space: nowrap;
       cursor: pointer;
-      transition: background-color 160ms ease;
+      opacity: 1;
+      transition: opacity 160ms ease;
     }
 
-    html[dark] #${OVERLAY_BUTTON_ID} {
-      background: #272727;
-    }
-
-    #${OVERLAY_BUTTON_ID}:hover {
-      background: #e5e5e5;
-    }
-
-    html[dark] #${OVERLAY_BUTTON_ID}:hover {
-      background: #3f3f3f;
+    /* Follow YouTube's own control-fade so this doesn't linger over the
+       video once the native controls have hidden themselves. */
+    #movie_player.ytp-autohide #${OVERLAY_BUTTON_ID} {
+      opacity: 0;
+      pointer-events: none;
     }
 
     #${OVERLAY_BUTTON_ID} svg {
-      width: 20px;
-      height: 20px;
-      fill: #0f0f0f;
-    }
-
-    html[dark] #${OVERLAY_BUTTON_ID} svg {
-      fill: #f1f1f1;
+      width: 18px;
+      height: 18px;
+      fill: #fff;
+      flex: 0 0 auto;
     }
 
     #${OVERLAY_BUTTON_ID}[aria-pressed="true"] {
-      background: rgba(255, 0, 51, 0.12);
-    }
-
-    #${OVERLAY_BUTTON_ID}[aria-pressed="true"] svg {
-      fill: #cc0000;
+      background: rgba(255, 0, 51, 0.75);
     }
   `
 
@@ -612,14 +604,14 @@ const isExtensionManagedNode = (node: Node | null) => {
     element.id === SUMMARY_BUTTON_STYLE_ID ||
     element.id === HOVER_LABEL_ID ||
     element.id === OVERLAY_ID ||
-    element.id === OVERLAY_BUTTON_HOST_ID
+    element.id === OVERLAY_BUTTON_ID
   ) {
     return true
   }
 
   return Boolean(
     element.closest(
-      `#${SUMMARY_BUTTON_HOST_ID}, #${CHAPTER_PANEL_HOST_ID}, #${CHAPTER_TOGGLE_HOST_ID}, #${CHAPTER_TIMELINE_ID}, #${SUMMARY_BUTTON_STYLE_ID}, #${HOVER_LABEL_ID}, #${OVERLAY_ID}, #${OVERLAY_BUTTON_HOST_ID}`
+      `#${SUMMARY_BUTTON_HOST_ID}, #${CHAPTER_PANEL_HOST_ID}, #${CHAPTER_TOGGLE_HOST_ID}, #${CHAPTER_TIMELINE_ID}, #${SUMMARY_BUTTON_STYLE_ID}, #${HOVER_LABEL_ID}, #${OVERLAY_ID}, #${OVERLAY_BUTTON_ID}`
     )
   )
 }
@@ -2177,52 +2169,45 @@ const createOverlay = (
   return overlay
 }
 
-const createOverlayButtonHost = () => {
-  const host = document.createElement("div")
+const createOverlayButton = () => {
   const button = document.createElement("button")
 
-  host.id = OVERLAY_BUTTON_HOST_ID
   button.id = OVERLAY_BUTTON_ID
   button.type = "button"
   button.title = "Chapters (Shift+C)"
-  button.setAttribute("aria-label", "Chapters")
+  button.setAttribute("aria-label", "Show YouTube chapters")
   button.setAttribute("aria-pressed", String(overlayOpen))
   // Plain list icon, drawn here rather than borrowed from YouTube.
   button.innerHTML =
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg>'
-  button.addEventListener("click", () => setOverlayVisibility(!overlayOpen))
-  host.append(button)
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg><span>Chapters</span>'
+  button.addEventListener("click", (event) => {
+    // Sits directly on the player, so stop this click from also reaching
+    // YouTube's own click-to-toggle-play handler underneath.
+    event.stopPropagation()
+    setOverlayVisibility(!overlayOpen)
+  })
+  isolateFromPlayer(button)
 
-  return host
+  return button
 }
 
-// Lives in the actions row under the video (with Like/Share/Download), next
-// to Generate Chapters when that button exists, so both live rendered
-// against YouTube's own UI chrome instead of floating over the video.
+// Floating directly on the player, right where the video already is: no
+// scrolling to the actions row under the video needed to find it, on a
+// screen where that row doesn't fit above the fold.
 const mountOverlayToggleButton = () => {
-  const actionRow = findYoutubeActionRow()
+  const player = document.getElementById("movie_player")
 
-  if (!actionRow) {
-    document.getElementById(OVERLAY_BUTTON_HOST_ID)?.remove()
-
+  if (!player) {
     return
   }
 
-  const host =
-    document.getElementById(OVERLAY_BUTTON_HOST_ID) ?? createOverlayButtonHost()
-  const summaryHost = document.getElementById(SUMMARY_BUTTON_HOST_ID)
-
-  if (host.parentElement !== actionRow) {
-    if (summaryHost?.parentElement === actionRow) {
-      summaryHost.insertAdjacentElement("afterend", host)
-    } else {
-      actionRow.insertBefore(host, actionRow.firstElementChild)
-    }
+  if (!document.getElementById(OVERLAY_BUTTON_ID)) {
+    player.append(createOverlayButton())
   }
 }
 
 const removeOverlayToggleButton = () => {
-  document.getElementById(OVERLAY_BUTTON_HOST_ID)?.remove()
+  document.getElementById(OVERLAY_BUTTON_ID)?.remove()
 }
 
 const mountOverlay = (

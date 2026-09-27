@@ -52,8 +52,9 @@ bad day.
   bar and the chapter name shows up below the preview thumbnail — and stays
   there whether or not the mouse ever moves again, which took genuinely more
   effort than it should have (see below).
-- **A sidebar**, opened from its own icon button in the actions row under the
-  video (next to Generate Chapters) or with `Shift+C`: every chapter, its
+- **A sidebar**, opened from a labeled "Chapters" button floating in the
+  corner of the player itself (visible with the video, no scrolling to the
+  actions row underneath needed) or with `Shift+C`: every chapter, its
   timestamp, and the video's summary, all in one scrolling list. Click a
   chapter to jump to it. The one currently playing is highlighted and the
   sidebar follows it. Click outside the sidebar to close it. Works in
@@ -183,7 +184,7 @@ the real blocker, the honest next step is the **Gemini API** method instead
 
 ## Improving the sidebar button
 
-The sidebar's own toggle button has moved twice.
+The sidebar's own toggle button has moved three times.
 
 It started inside `.ytp-right-controls`, the player's own control row, where
 it got shoved around by SponsorBlock's buttons (see "Known interactions
@@ -197,13 +198,22 @@ about the CSS. A light ring and a drop shadow around it fixed that specific
 case, verified by live-patching the button's style on the real page and
 zooming in before and after.
 
-That was still fighting the wrong battle: a floating button was always
-going to need to work against arbitrary video content, whatever that
-content turned out to be. It now lives in the actions row under the video,
-next to Generate Chapters when that button exists — rendered against
-YouTube's own UI chrome instead of the video, so contrast is never a
-question again, and it doesn't need to hide itself with YouTube's own
-control-fade the way a floating button did.
+That looked like the wrong battle to keep fighting — a floating button was
+always going to need to work against arbitrary video content — so it moved
+again, into the actions row under the video, next to Generate Chapters when
+that button exists: rendered against YouTube's own UI chrome instead of the
+video, contrast was never a question there.
+
+That traded one problem for another it should have been obvious mattered
+more: that row needs scrolling to reach on plenty of screens, especially
+with a larger player, and an icon with no label gave no hint what it even
+did — reported back directly as "I don't see the button" and "add text
+explaining what it does." Settled by moving it back to floating on the
+player (keeping the ring-and-shadow contrast fix from the first move) and
+adding a "Chapters" text label next to the icon. Visible with the video
+itself, no scrolling, and self-explanatory — the actions row's genuine
+advantage (never fighting video content for contrast) turned out to matter
+less than just being where the video already is.
 
 ## Caching, so a video already done never costs another request
 
@@ -307,14 +317,11 @@ gemini.google.com can handle for a pasted video link is what you get there.
   The one real interaction found: SponsorBlock's own buttons in the player's
   control row can insert or resize a sibling on hover, which used to shove
   this extension's sidebar button out from under the mouse because both
-  lived in the same flex row. First fixed by giving the button its own fixed
-  spot floating on the player instead of sharing that row with anyone — which
-  traded that problem for a new one, fighting for contrast against whatever
-  the video itself currently shows (see "Improving the sidebar button" below)
-  — and settled by moving it again, into the actions row under the video,
-  away from both problems at once. Storage and messaging are fully isolated
-  per extension by the browser itself, so there's no way for the two to
-  collide on that front regardless.
+  lived in the same flex row. Fixed by giving the button its own fixed spot
+  floating on the player instead of sharing that row with anyone (see
+  "Improving the sidebar button" below for the rest of that button's story).
+  Storage and messaging are fully isolated per extension by the browser
+  itself, so there's no way for the two to collide on that front regardless.
 - **Other "generate chapters with AI" extensions** (the original Auto
   Chapters for YouTube, or similar ones like "YouTube AI Chapters"). These
   are not meant to run at the same time as this one, or as each other — they
