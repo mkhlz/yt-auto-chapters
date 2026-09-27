@@ -66,14 +66,17 @@ bad day.
   wrong chapters.
 - Chapters always come back in English, translated rather than
   transliterated, regardless of what language the video is actually in.
-- **The sidebar also works on videos that already have chapters**, without
-  spending a request on them. YouTube's own seek bar segments and panel are
-  left alone entirely on these — they're already correct — but the sidebar
-  reads the creator's own chapters straight out of the page (YouTube's
-  native chapter panel markup when present, or the timestamp links in the
-  description as a fallback) and shows them the same way as generated ones,
-  minus the Regenerate action, which doesn't apply to something Gemini never
-  produced.
+- **Videos that already have chapters work too**, without spending a
+  request on them. The sidebar reads the creator's own chapters straight
+  out of the page (YouTube's native chapter panel markup when present, or
+  the timestamp links in the description as a fallback) and shows them the
+  same way as generated ones, minus the Regenerate action, which doesn't
+  apply to something Gemini never produced. The seek bar depends on what
+  YouTube itself did: some videos have chapters only in YouTube's chapter
+  panel while YouTube still draws one undivided segment on its own seek bar.
+  On those, this draws its own segments (and hover label) from the
+  creator's chapters. Where YouTube's own bar is already divided, it's left
+  alone.
 
 ## The hover bug, in full
 
@@ -304,12 +307,12 @@ gemini.google.com can handle for a pasted video link is what you get there.
 
 - **Videos that already have real YouTube chapters.** Detected before
   anything is rendered. No Generate Chapters button (there's nothing to
-  generate), and no seek bar segments or panel under the video of this
-  extension's own — YouTube's native versions of both are already there and
-  already correct, so drawing a second set would only duplicate or clash
-  with them. The sidebar is the exception: it still mounts, reading the
-  creator's own chapters straight out of YouTube's page instead of asking
-  Gemini anything (see below). This is all checked fresh every time the page
+  generate) and no panel under the video of this extension's own. The
+  sidebar still mounts, reading the creator's own chapters straight out of
+  YouTube's page instead of asking Gemini anything. Seek bar segments are
+  drawn only when YouTube's own seek bar isn't already divided into
+  chapters — on videos where the chapters exist only in YouTube's panel, it
+  isn't, and nothing would show on the bar otherwise. This is all checked fresh every time the page
   changes, not cached, so it stays correct if a creator adds chapters to a
   video you'd already generated chapters for.
 - **SponsorBlock.** Different purpose (segment skipping, plus its own

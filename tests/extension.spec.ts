@@ -573,17 +573,24 @@ test("reads the creator's own chapters into the sidebar on videos that already h
 
   await page.goto("https://www.youtube.com/watch?v=native-markers-video")
 
-  // No AI button, no seek bar segments or panel of ours: YouTube's own
-  // versions of those are already there and already correct.
+  // No AI button and no panel of ours: nothing to generate, and YouTube's
+  // own panel is already there.
   await expect(
     page.locator("#plasmo-summarize-youtube-button")
   ).toHaveCount(0)
   await expect(
-    page.locator("#plasmo-summarize-youtube-chapter-timeline")
-  ).toHaveCount(0)
-  await expect(
     page.locator("#plasmo-summarize-youtube-chapters-host")
   ).toHaveCount(0)
+
+  // But this fixture's own seek bar is a single undivided segment, like a
+  // real video whose chapters exist only in YouTube's chapter panel. In that
+  // case our segments are drawn from the creator's chapters, since YouTube
+  // didn't draw any.
+  await expect(
+    page.locator(
+      "#plasmo-summarize-youtube-chapter-timeline .plasmo-ai-chapter-segment"
+    )
+  ).toHaveCount(2, { timeout: 15_000 })
 
   // The sidebar is the one thing that's genuinely additive here.
   const overlayButton = page.locator("#yac-overlay-button")

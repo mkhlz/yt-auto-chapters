@@ -742,7 +742,11 @@ const sendMessage = <TResponse,>(message: unknown) =>
 // that cleanly). Without this the button waits on a promise that may never
 // resolve at all. ms should match how long a legitimate request can actually
 // take, not be some arbitrary shorter guess, or this fires on real work.
-const withTimeout = <TValue,>(promise: Promise<TValue>, ms: number, message: string) =>
+const withTimeout = <TValue,>(
+  promise: Promise<TValue>,
+  ms: number,
+  message: string
+) =>
   new Promise<TValue>((resolve, reject) => {
     const timer = window.setTimeout(() => reject(new Error(message)), ms)
 
@@ -891,7 +895,9 @@ const extractNativeChapters = () => {
   const fromMarkers = extractNativeChaptersFromMarkers()
 
   return normalizeGeminiChapters(
-    fromMarkers.length > 0 ? fromMarkers : extractNativeChaptersFromDescription()
+    fromMarkers.length > 0
+      ? fromMarkers
+      : extractNativeChaptersFromDescription()
   )
 }
 
@@ -1927,7 +1933,8 @@ const scrollOverlayListTo = (item: HTMLElement) => {
     itemTop < scrollArea.scrollTop ||
     itemBottom > scrollArea.scrollTop + scrollArea.clientHeight
   ) {
-    scrollArea.scrollTop = itemTop - scrollArea.clientHeight / 2 + itemRect.height / 2
+    scrollArea.scrollTop =
+      itemTop - scrollArea.clientHeight / 2 + itemRect.height / 2
   }
 }
 
@@ -2232,7 +2239,13 @@ const mountOverlay = (
     existing.dataset.capturedAt !== capturedAt ||
     existing.dataset.videoId !== videoId
   ) {
-    const overlay = createOverlay(chapters, summary, metadata, legacySource, kind)
+    const overlay = createOverlay(
+      chapters,
+      summary,
+      metadata,
+      legacySource,
+      kind
+    )
 
     overlay.dataset.capturedAt = capturedAt
     overlay.dataset.videoId = videoId
@@ -2295,16 +2308,109 @@ const installKeyboardShortcut = () => {
   )
 }
 
+// Draws this extension's own chapter segments on the seek bar, hiding
+// YouTube's own single placeholder segment while they're shown.
+const mountGeneratedTimeline = (
+  resolvedChapters: ResolvedGeminiChapter[],
+  capturedAt: string
+) => {
+  const timelineMountTarget = findChapterTimelineMountTarget()
+
+  if (!timelineMountTarget) {
+    return
+  }
+
+  const existingTimeline = document.getElementById(CHAPTER_TIMELINE_ID)
+  const timeline =
+    existingTimeline?.dataset.capturedAt === capturedAt
+      ? existingTimeline
+      : createGeneratedChapterTimeline(resolvedChapters, capturedAt)
+  const timelineHost = timelineMountTarget.matches(".ytp-progress-bar")
+    ? (() => {
+        const host = document.createElement("div")
+
+        host.className = "ytp-chapters-container"
+        host.dataset.plasmoGenerated = "true"
+
+        return host
+      })()
+    : timelineMountTarget
+
+  if (timelineHost instanceof HTMLElement) {
+    timelineHost.style.position = timelineHost.style.position || "relative"
+
+    if (timelineHost.matches(".ytp-chapters-container")) {
+      restoreGeneratedTimelineBaseSegments(timelineHost)
+
+      for (const child of Array.from(timelineHost.children)) {
+        if (!(child instanceof HTMLElement)) {
+          continue
+        }
+
+        if (
+          child.id === CHAPTER_TIMELINE_ID ||
+          child.dataset.plasmoGenerated === "true"
+        ) {
+          continue
+        }
+
+        // Only hide YouTube's own native segment markup here. Some other
+        // extension mounting an element into this same container (not
+        // something we've observed, but nothing rules it out either) would
+        // otherwise get silently blanked out for as long as our chapters
+        // are shown, which is indistinguishable from that extension being
+        // broken.
+        if (!child.classList.contains("ytp-chapter-hover-container")) {
+          continue
+        }
+
+        child.dataset.plasmoOriginalDisplay = child.style.display
+        child.style.display = "none"
+        child.setAttribute(GENERATED_TIMELINE_HIDDEN_ATTR, "true")
+      }
+    }
+  }
+
+  if (existingTimeline && existingTimeline !== timeline) {
+    existingTimeline.replaceWith(timeline)
+  } else if (
+    timelineMountTarget.matches(".ytp-progress-bar") &&
+    timeline.parentElement !== timelineHost
+  ) {
+    timelineHost.append(timeline)
+    timelineMountTarget.prepend(timelineHost)
+  } else if (
+    !timelineMountTarget.matches(".ytp-progress-bar") &&
+    timeline.parentElement !== timelineMountTarget
+  ) {
+    timelineMountTarget.append(timeline)
+  }
+}
+
+// How many chapter segments YouTube itself drew on its own seek bar (not
+// counting ours, which live inside CHAPTER_TIMELINE_ID rather than as direct
+// children of the container). One means no dividers at all.
+const countNativeSeekBarSegments = () =>
+  document.querySelectorAll(
+    ".ytp-chapters-container > .ytp-chapter-hover-container"
+  ).length
+
 // Videos that already have real chapters: the Generate Chapters button stays
-// hidden (there's nothing to generate), and the seek bar and the panel under
-// the video are left alone entirely — YouTube's own versions of both are
-// already there and already correct. Only the sidebar gets mounted, reading
-// its content straight from the creator's own chapters instead of storage.
+// hidden (there's nothing to generate) and the panel under the video is left
+// alone. The sidebar always mounts, reading the creator's own chapters
+// straight out of the page instead of storage.
+//
+// The seek bar depends on what YouTube itself did with those chapters. Some
+// videos have chapters only in YouTube's chapter panel, and YouTube still
+// draws a single undivided segment on its own seek bar for them (found on a
+// real video with 8 chapters in the panel and one plain segment on the bar).
+// When that's the case this draws its own segments from the same chapters,
+// with the hover label, exactly as for generated chapters. When YouTube's
+// own bar is already divided, it's left alone — a second set would only
+// duplicate or fight it.
 const mountNativeChapterSidebar = (videoId: string) => {
   document.getElementById(CHAPTER_PANEL_HOST_ID)?.remove()
   document.getElementById(CHAPTER_TOGGLE_HOST_ID)?.remove()
-  document.getElementById(CHAPTER_TIMELINE_ID)?.remove()
-  restoreGeneratedTimelineBaseSegments()
 
   const nativeChapters = extractNativeChapters()
   const resolvedChapters = resolveGeminiChapters(
@@ -2315,7 +2421,9 @@ const mountNativeChapterSidebar = (videoId: string) => {
   if (resolvedChapters.length === 0) {
     // hasNativeYoutubeChapters said yes but extraction came up empty (an
     // unrecognized markup shape, most likely) — nothing to show, so don't
-    // leave a stale sidebar from a previous video mounted.
+    // leave a stale sidebar or seek bar segments from a previous video.
+    document.getElementById(CHAPTER_TIMELINE_ID)?.remove()
+    restoreGeneratedTimelineBaseSegments()
     removeOverlay()
     unbindGeneratedChapterSync()
     unbindGeneratedChapterHoverSync()
@@ -2326,11 +2434,22 @@ const mountNativeChapterSidebar = (videoId: string) => {
 
   injectButtonStyles()
 
-  // A hover label and a duplicate set of seek bar segments would only
-  // compete with YouTube's own native hover preview for these videos, which
-  // already shows chapter names correctly on its own.
-  unbindGeneratedChapterHoverSync()
-  unbindGeneratedChapterTooltipSync()
+  // Stable across remounts of the same video with the same chapters, so
+  // nothing is rebuilt from scratch on every unrelated DOM mutation nearby.
+  const capturedAt = `native:${videoId}:${resolvedChapters.length}:${resolvedChapters[0]?.start ?? ""}`
+
+  if (countNativeSeekBarSegments() < 2) {
+    mountGeneratedTimeline(resolvedChapters, capturedAt)
+    bindGeneratedChapterHoverSync(resolvedChapters)
+    bindGeneratedChapterTooltipSync(resolvedChapters)
+  } else {
+    // YouTube's own bar already shows these chapters, and its own hover
+    // preview names them; a second set would only compete with it.
+    document.getElementById(CHAPTER_TIMELINE_ID)?.remove()
+    restoreGeneratedTimelineBaseSegments()
+    unbindGeneratedChapterHoverSync()
+    unbindGeneratedChapterTooltipSync()
+  }
 
   mountOverlay(
     resolvedChapters,
@@ -2338,10 +2457,7 @@ const mountNativeChapterSidebar = (videoId: string) => {
     undefined,
     "",
     "native",
-    // Stable across remounts of the same video with the same chapters, so
-    // this isn't rebuilt from scratch on every unrelated DOM mutation
-    // nearby.
-    `native:${videoId}:${resolvedChapters.length}:${resolvedChapters[0]?.start ?? ""}`,
+    capturedAt,
     videoId
   )
   bindGeneratedChapterSync(resolvedChapters)
@@ -2462,73 +2578,7 @@ const mountGeneratedChapterPanel = async () => {
     }
   }
 
-  if (timelineMountTarget) {
-    const existingTimeline = document.getElementById(CHAPTER_TIMELINE_ID)
-    const timeline =
-      existingTimeline?.dataset.capturedAt === capturedAt
-        ? existingTimeline
-        : createGeneratedChapterTimeline(resolvedChapters, capturedAt)
-    const timelineHost = timelineMountTarget.matches(".ytp-progress-bar")
-      ? (() => {
-          const host = document.createElement("div")
-
-          host.className = "ytp-chapters-container"
-          host.dataset.plasmoGenerated = "true"
-
-          return host
-        })()
-      : timelineMountTarget
-
-    if (timelineHost instanceof HTMLElement) {
-      timelineHost.style.position = timelineHost.style.position || "relative"
-
-      if (timelineHost.matches(".ytp-chapters-container")) {
-        restoreGeneratedTimelineBaseSegments(timelineHost)
-
-        for (const child of Array.from(timelineHost.children)) {
-          if (!(child instanceof HTMLElement)) {
-            continue
-          }
-
-          if (
-            child.id === CHAPTER_TIMELINE_ID ||
-            child.dataset.plasmoGenerated === "true"
-          ) {
-            continue
-          }
-
-          // Only hide YouTube's own native segment markup here. Some other
-          // extension mounting an element into this same container (not
-          // something we've observed, but nothing rules it out either) would
-          // otherwise get silently blanked out for as long as our chapters
-          // are shown, which is indistinguishable from that extension being
-          // broken.
-          if (!child.classList.contains("ytp-chapter-hover-container")) {
-            continue
-          }
-
-          child.dataset.plasmoOriginalDisplay = child.style.display
-          child.style.display = "none"
-          child.setAttribute(GENERATED_TIMELINE_HIDDEN_ATTR, "true")
-        }
-      }
-    }
-
-    if (existingTimeline && existingTimeline !== timeline) {
-      existingTimeline.replaceWith(timeline)
-    } else if (
-      timelineMountTarget.matches(".ytp-progress-bar") &&
-      timeline.parentElement !== timelineHost
-    ) {
-      timelineHost.append(timeline)
-      timelineMountTarget.prepend(timelineHost)
-    } else if (
-      !timelineMountTarget.matches(".ytp-progress-bar") &&
-      timeline.parentElement !== timelineMountTarget
-    ) {
-      timelineMountTarget.append(timeline)
-    }
-  }
+  mountGeneratedTimeline(resolvedChapters, capturedAt)
 
   if (panelMountTarget) {
     const host = syncGeneratedChapterPanelHost(
@@ -2593,10 +2643,7 @@ const createSummaryButtonHost = () => {
   button.id = SUMMARY_BUTTON_ID
   button.type = "button"
   button.textContent = "Generate Chapters"
-  button.setAttribute(
-    "aria-label",
-    "Generate chapters for this video"
-  )
+  button.setAttribute("aria-label", "Generate chapters for this video")
   button.dataset.state = "idle"
 
   button.addEventListener("click", () => {
