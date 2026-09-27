@@ -52,11 +52,12 @@ bad day.
   bar and the chapter name shows up below the preview thumbnail — and stays
   there whether or not the mouse ever moves again, which took genuinely more
   effort than it should have (see below).
-- **A sidebar**, opened from its own button in the corner of the player or
-  with `Shift+C`: every chapter, its timestamp, and the video's summary, all
-  in one scrolling list. Click a chapter to jump to it. The one currently
-  playing is highlighted and the sidebar follows it. Click outside the
-  sidebar to close it. Works in fullscreen, unlike the panel under the video.
+- **A sidebar**, opened from its own icon button in the actions row under the
+  video (next to Generate Chapters) or with `Shift+C`: every chapter, its
+  timestamp, and the video's summary, all in one scrolling list. Click a
+  chapter to jump to it. The one currently playing is highlighted and the
+  sidebar follows it. Click outside the sidebar to close it. Works in
+  fullscreen, unlike the panel under the video.
 - **A panel under the video too**, toggled by the same button that starts
   generation — it reads "Generate Chapters" until there's something to show,
   then becomes "Show chapters" / "Hide chapters".
@@ -180,6 +181,30 @@ get the account it runs under flagged. If the minimized window ever becomes
 the real blocker, the honest next step is the **Gemini API** method instead
 — no window at all, at the cost of needing your own key.
 
+## Improving the sidebar button
+
+The sidebar's own toggle button has moved twice.
+
+It started inside `.ytp-right-controls`, the player's own control row, where
+it got shoved around by SponsorBlock's buttons (see "Known interactions
+with other extensions" below). Fixed by giving it a fixed spot floating
+directly on the player instead of sharing that row with anyone — which
+solved the displacement problem but created a new one: it now had to stay
+visible against whatever the video itself happened to be showing. A dark,
+mostly-still scene made a dark 65%-opacity circle nearly disappear —
+found by testing against an actual reported video, not just reasoning
+about the CSS. A light ring and a drop shadow around it fixed that specific
+case, verified by live-patching the button's style on the real page and
+zooming in before and after.
+
+That was still fighting the wrong battle: a floating button was always
+going to need to work against arbitrary video content, whatever that
+content turned out to be. It now lives in the actions row under the video,
+next to Generate Chapters when that button exists — rendered against
+YouTube's own UI chrome instead of the video, so contrast is never a
+question again, and it doesn't need to hide itself with YouTube's own
+control-fade the way a floating button did.
+
 ## Caching, so a video already done never costs another request
 
 Generating chapters costs a Gemini request either way (an API call, or a
@@ -281,11 +306,15 @@ gemini.google.com can handle for a pasted video link is what you get there.
   optional community chapters), and safe to run alongside this extension.
   The one real interaction found: SponsorBlock's own buttons in the player's
   control row can insert or resize a sibling on hover, which used to shove
-  this extension's chapter button out from under the mouse because both
-  lived in the same flex row. Fixed by giving this extension's button its
-  own fixed spot on the player instead of sharing that row with anyone.
-  Storage and messaging are fully isolated per extension by the browser
-  itself, so there's no way for the two to collide on that front regardless.
+  this extension's sidebar button out from under the mouse because both
+  lived in the same flex row. First fixed by giving the button its own fixed
+  spot floating on the player instead of sharing that row with anyone — which
+  traded that problem for a new one, fighting for contrast against whatever
+  the video itself currently shows (see "Improving the sidebar button" below)
+  — and settled by moving it again, into the actions row under the video,
+  away from both problems at once. Storage and messaging are fully isolated
+  per extension by the browser itself, so there's no way for the two to
+  collide on that front regardless.
 - **Other "generate chapters with AI" extensions** (the original Auto
   Chapters for YouTube, or similar ones like "YouTube AI Chapters"). These
   are not meant to run at the same time as this one, or as each other — they

@@ -24,6 +24,7 @@ export const config: PlasmoCSConfig = {
 
 const HOVER_LABEL_ID = "yac-hover-label"
 const OVERLAY_ID = "yac-overlay"
+const OVERLAY_BUTTON_HOST_ID = "yac-overlay-button-host"
 const OVERLAY_BUTTON_ID = "yac-overlay-button"
 const SUMMARY_BUTTON_HOST_ID = "plasmo-summarize-youtube-host"
 const SUMMARY_BUTTON_ID = "plasmo-summarize-youtube-button"
@@ -519,15 +520,22 @@ const injectButtonStyles = () => {
       font: 400 14px/1.35 "Roboto", "Arial", sans-serif;
     }
 
-    /* A fixed spot on the player, not a flex sibling in .ytp-right-controls,
-       so other extensions inserting or resizing their own buttons there
-       (SponsorBlock's segment-skip button, for one) can't shove this one
-       out from under the mouse. */
+    /* Lives in the actions row under the video (with Like/Share/Download),
+       next to Generate Chapters when that button exists. Was a floating
+       button on the player itself; moved here because that meant fighting
+       for contrast against whatever the video currently shows (a dark scene
+       nearly hid a dark button, even with a light ring around it), on top of
+       needing to hide itself with YouTube's own control-fade. Rendered
+       against YouTube's own UI chrome instead, it doesn't have either
+       problem. */
+    #${OVERLAY_BUTTON_HOST_ID} {
+      display: inline-flex;
+      align-items: center;
+      margin-right: 8px;
+      flex: 0 0 auto;
+    }
+
     #${OVERLAY_BUTTON_ID} {
-      position: absolute;
-      top: 10px;
-      left: 10px;
-      z-index: 65;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -536,33 +544,39 @@ const injectButtonStyles = () => {
       padding: 0;
       border: 0;
       border-radius: 50%;
-      background: rgba(15, 15, 15, 0.8);
-      /* A light ring plus a shadow, not just a dark fill: on a dark scene a
-         dark 65%-opacity circle all but disappeared (found by testing on an
-         actual video — a wide, mostly-dark lecture shot). The ring keeps it
-         visible against dark video content; the fill keeps it visible
-         against light content; the shadow separates it from either. */
-      box-shadow:
-        0 0 0 1.5px rgba(255, 255, 255, 0.55),
-        0 1px 5px rgba(0, 0, 0, 0.55);
-      opacity: 1;
-      transition: opacity 160ms ease;
+      background: #f2f2f2;
+      cursor: pointer;
+      transition: background-color 160ms ease;
     }
 
-    /* Follow YouTube's own control-fade so this doesn't linger over the
-       video once the native controls have hidden themselves. */
-    #movie_player.ytp-autohide #${OVERLAY_BUTTON_ID} {
-      opacity: 0;
-      pointer-events: none;
+    html[dark] #${OVERLAY_BUTTON_ID} {
+      background: #272727;
+    }
+
+    #${OVERLAY_BUTTON_ID}:hover {
+      background: #e5e5e5;
+    }
+
+    html[dark] #${OVERLAY_BUTTON_ID}:hover {
+      background: #3f3f3f;
     }
 
     #${OVERLAY_BUTTON_ID} svg {
       width: 20px;
       height: 20px;
+      fill: #0f0f0f;
+    }
+
+    html[dark] #${OVERLAY_BUTTON_ID} svg {
+      fill: #f1f1f1;
     }
 
     #${OVERLAY_BUTTON_ID}[aria-pressed="true"] {
-      background: rgba(255, 0, 51, 0.7);
+      background: rgba(255, 0, 51, 0.12);
+    }
+
+    #${OVERLAY_BUTTON_ID}[aria-pressed="true"] svg {
+      fill: #cc0000;
     }
   `
 
@@ -598,14 +612,14 @@ const isExtensionManagedNode = (node: Node | null) => {
     element.id === SUMMARY_BUTTON_STYLE_ID ||
     element.id === HOVER_LABEL_ID ||
     element.id === OVERLAY_ID ||
-    element.id === OVERLAY_BUTTON_ID
+    element.id === OVERLAY_BUTTON_HOST_ID
   ) {
     return true
   }
 
   return Boolean(
     element.closest(
-      `#${SUMMARY_BUTTON_HOST_ID}, #${CHAPTER_PANEL_HOST_ID}, #${CHAPTER_TOGGLE_HOST_ID}, #${CHAPTER_TIMELINE_ID}, #${SUMMARY_BUTTON_STYLE_ID}, #${HOVER_LABEL_ID}, #${OVERLAY_ID}, #${OVERLAY_BUTTON_ID}`
+      `#${SUMMARY_BUTTON_HOST_ID}, #${CHAPTER_PANEL_HOST_ID}, #${CHAPTER_TOGGLE_HOST_ID}, #${CHAPTER_TIMELINE_ID}, #${SUMMARY_BUTTON_STYLE_ID}, #${HOVER_LABEL_ID}, #${OVERLAY_ID}, #${OVERLAY_BUTTON_HOST_ID}`
     )
   )
 }
@@ -1938,13 +1952,20 @@ const handleOutsideOverlayClick = (event: MouseEvent) => {
     return
   }
 
-  // This runs in the capture phase, before the click would otherwise reach
-  // YouTube's own player click handler (play/pause toggle). Consume it here
-  // so the same click that closes the sidebar doesn't also pause the video;
-  // a second click is enough to act on the player again.
-  event.stopPropagation()
-  event.preventDefault()
   setOverlayVisibility(false)
+
+  const player = document.getElementById("movie_player")
+
+  if (player?.contains(target)) {
+    // Consumed only for clicks on the player itself, before the click would
+    // otherwise reach YouTube's own click-to-toggle-play handler, so the
+    // same click that closes the sidebar doesn't also pause the video.
+    // Everything else on the page (the toggle button lives in the actions
+    // row now, not over the video, so "outside" often means an ordinary
+    // click elsewhere on the page) is left to do whatever it normally would.
+    event.stopPropagation()
+    event.preventDefault()
+  }
 }
 
 const setOverlayVisibility = (isOpen: boolean) => {
@@ -2156,27 +2177,52 @@ const createOverlay = (
   return overlay
 }
 
-const createOverlayButton = () => {
+const createOverlayButtonHost = () => {
+  const host = document.createElement("div")
   const button = document.createElement("button")
 
+  host.id = OVERLAY_BUTTON_HOST_ID
   button.id = OVERLAY_BUTTON_ID
   button.type = "button"
-  button.className = "ytp-button"
   button.title = "Chapters (Shift+C)"
   button.setAttribute("aria-label", "Chapters")
   button.setAttribute("aria-pressed", String(overlayOpen))
   // Plain list icon, drawn here rather than borrowed from YouTube.
   button.innerHTML =
-    '<svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg>'
-  button.addEventListener("click", (event) => {
-    // Sits directly on the player now, not in a controls row YouTube already
-    // treats as click-safe, so stop this from also toggling play/pause.
-    event.stopPropagation()
-    setOverlayVisibility(!overlayOpen)
-  })
-  isolateFromPlayer(button)
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg>'
+  button.addEventListener("click", () => setOverlayVisibility(!overlayOpen))
+  host.append(button)
 
-  return button
+  return host
+}
+
+// Lives in the actions row under the video (with Like/Share/Download), next
+// to Generate Chapters when that button exists, so both live rendered
+// against YouTube's own UI chrome instead of floating over the video.
+const mountOverlayToggleButton = () => {
+  const actionRow = findYoutubeActionRow()
+
+  if (!actionRow) {
+    document.getElementById(OVERLAY_BUTTON_HOST_ID)?.remove()
+
+    return
+  }
+
+  const host =
+    document.getElementById(OVERLAY_BUTTON_HOST_ID) ?? createOverlayButtonHost()
+  const summaryHost = document.getElementById(SUMMARY_BUTTON_HOST_ID)
+
+  if (host.parentElement !== actionRow) {
+    if (summaryHost?.parentElement === actionRow) {
+      summaryHost.insertAdjacentElement("afterend", host)
+    } else {
+      actionRow.insertBefore(host, actionRow.firstElementChild)
+    }
+  }
+}
+
+const removeOverlayToggleButton = () => {
+  document.getElementById(OVERLAY_BUTTON_HOST_ID)?.remove()
 }
 
 const mountOverlay = (
@@ -2215,20 +2261,12 @@ const mountOverlay = (
     player.append(existing)
   }
 
-  // Deliberately not mounted into .ytp-right-controls: that row is shared
-  // with other extensions (SponsorBlock's segment-skip button, for one), and
-  // any of them inserting or resizing a sibling on hover reflows every button
-  // after it, including ours, moving the click target out from under the
-  // mouse. A button that isn't a flex sibling of theirs can't be displaced by
-  // them, so it gets its own fixed spot on the player instead.
-  if (!document.getElementById(OVERLAY_BUTTON_ID)) {
-    player.append(createOverlayButton())
-  }
+  mountOverlayToggleButton()
 }
 
 const removeOverlay = () => {
   document.getElementById(OVERLAY_ID)?.remove()
-  document.getElementById(OVERLAY_BUTTON_ID)?.remove()
+  removeOverlayToggleButton()
   document.getElementById(HOVER_LABEL_ID)?.remove()
   document.removeEventListener("click", handleOutsideOverlayClick, true)
   overlayOpen = false
