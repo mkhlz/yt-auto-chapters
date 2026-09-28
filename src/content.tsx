@@ -52,7 +52,11 @@ let isHoveringProgressBar = false
 // tooltip. Never cleared just because that tooltip becomes hidden: YouTube
 // hides its own preview after the mouse sits still for a moment, which is
 // exactly the case this label needs to keep working through.
-let hoverLabelAnchor: { left: number; top: number } | null = null
+let hoverLabelAnchor: {
+  left: number
+  maxWidth?: number
+  top: number
+} | null = null
 let generatedChapterMountSequence = 0
 let generatedChapterSync: {
   callback: () => void
@@ -385,13 +389,14 @@ const injectButtonStyles = () => {
       color: #f1f1f1;
     }
 
-    /* Chapter name on the seek bar preview, sitting just below the preview
-       thumbnail (between it and the progress bar itself). Our own element,
-       positioned from the mouse, so YouTube re-rendering its tooltip cannot
-       wipe it. */
+    /* Chapter name on the seek bar preview, as a caption band along the
+       bottom edge of the preview thumbnail. Our own element, positioned from
+       the mouse, so YouTube re-rendering its tooltip cannot wipe it. The
+       z-index has to clear YouTube's own preview tooltip (1003), since the
+       label now sits on top of its thumbnail rather than beside it. */
     #${HOVER_LABEL_ID} {
       position: absolute;
-      z-index: 70;
+      z-index: 1010;
       max-width: 320px;
       padding: 4px 10px;
       border-radius: 6px;
@@ -403,8 +408,8 @@ const injectButtonStyles = () => {
       overflow: hidden;
       text-overflow: ellipsis;
       pointer-events: none;
-      /* top/left mark this label's top-center point, not its bottom. */
-      transform: translate(-50%, 0);
+      /* top/left mark this label's bottom-center point. */
+      transform: translate(-50%, -100%);
     }
 
     #${HOVER_LABEL_ID}[hidden] {
@@ -1244,24 +1249,25 @@ const positionHoverLabel = () => {
   // hiding the label.
   if (tooltip) {
     const tooltipRect = tooltip.getBoundingClientRect()
+    const thumbnail = tooltip.querySelector<HTMLElement>(".ytp-tooltip-bg")
+    const thumbnailRect =
+      thumbnail && isVisible(thumbnail)
+        ? thumbnail.getBoundingClientRect()
+        : tooltipRect
 
-    // The timestamp pill ("8:34") sometimes renders slightly past
-    // tooltip.getBoundingClientRect()'s own bottom edge, which put our label
-    // right on top of it. Clear the timestamp specifically, not just the
-    // card's nominal box.
-    const timestamp = tooltip.querySelector<HTMLElement>(
-      ".ytp-tooltip-progress-bar-pill-time-stamp"
-    )
-    const lowestPoint =
-      timestamp && isVisible(timestamp)
-        ? timestamp.getBoundingClientRect().bottom
-        : tooltipRect.bottom
-
+    // Sits as a caption band along the bottom edge of the preview thumbnail,
+    // inside it. Every spot outside the thumbnail collided with something in
+    // testing: above it is the "Pull up for precise seeking" hint; below it
+    // is the timestamp, which YouTube renders in different elements on
+    // different videos (the pill on one, .ytp-tooltip-text on another), with
+    // only ~14px between the timestamp and the seek bar itself — no room for
+    // a label there without covering the bar. The thumbnail's own box is the
+    // one area YouTube never puts anything else in.
     hoverLabelAnchor = {
-      left: tooltipRect.left + tooltipRect.width / 2 - playerRect.left,
-      // Below the whole preview card (thumbnail, hint text, and timestamp
-      // included), not above it.
-      top: lowestPoint - playerRect.top + 10
+      left: thumbnailRect.left + thumbnailRect.width / 2 - playerRect.left,
+      // The label's bottom edge (see its translate(-50%, -100%)).
+      top: thumbnailRect.bottom - playerRect.top - 6,
+      maxWidth: Math.max(80, thumbnailRect.width - 12)
     }
   }
 
@@ -1277,6 +1283,9 @@ const positionHoverLabel = () => {
 
   label.style.left = `${hoverLabelAnchor.left}px`
   label.style.top = `${hoverLabelAnchor.top}px`
+  label.style.maxWidth = hoverLabelAnchor.maxWidth
+    ? `${hoverLabelAnchor.maxWidth}px`
+    : ""
   label.hidden = false
 
   // Keep following the mouse/tooltip until the hover ends.
@@ -1574,12 +1583,12 @@ const bindGeneratedChapterHoverSync = (chapters: ResolvedGeminiChapter[]) => {
     if (player) {
       const playerRect = player.getBoundingClientRect()
 
-      // The label extends downward from this point, so leave enough room
-      // above the bar that it doesn't cover the bar itself. Corrects to sit
-      // just under the real preview card as soon as one is found.
+      // The label's bottom edge, just above the bar. Only used until
+      // YouTube's own preview appears, at which point it moves onto the
+      // preview thumbnail instead.
       hoverLabelAnchor = {
         left: clientX - playerRect.left,
-        top: rect.top - playerRect.top - 26
+        top: rect.top - playerRect.top - 12
       }
     }
 
