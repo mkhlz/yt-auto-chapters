@@ -122,16 +122,23 @@ the background worker's own multi-minute timeout eventually gave up. That
 timeout is accurate, but for something that plainly already finished, "wait
 several minutes to time out" reads exactly like being stuck.
 
-**The fix:** the content script now watches whether the page is still
-changing at all, not just whether it's found valid JSON yet. Once the page's
-text stops changing for a few seconds, that's treated as Gemini being done —
-if there's still no valid JSON at that point, it's reported as a failure
-immediately, with a short excerpt of what Gemini actually said (so "Gemini
-did not return chapters: 'I seem to be encountering an error.'" shows up in
-the button instead of a silent hang). This is based on the page actually
-going quiet, not a fixed deadline, so a slow-but-working long video is never
-cut off early — it only fires once generation has visibly stopped one way or
-the other.
+**The fix, second attempt.** The first version treated "the page's text
+stopped changing for 5 seconds" as Gemini being done, and that was wrong. It
+broke a healthy run on a real video: Gemini keeps its Stop button on screen
+for as long as it's working, and while it watches a video it can sit for 20+
+seconds with that button up and not one character of page text changing
+(measured: text static from second 1 to second 21, the JSON appearing at 21,
+Stop disappearing at 22). The check fired at about 5 seconds, reported a
+failure, and the window closed with no chapters.
+
+The signal that actually means done is that Stop button going away. While
+it's up, the script keeps waiting no matter what the text does. Once it has
+been seen and then gone, a short settle period with still no valid JSON
+means the answer isn't coming, and that's reported immediately with a short
+excerpt of what Gemini said ("Gemini did not return chapters: 'I seem to be
+encountering an error.'"). If the Stop button is never seen at all (Gemini
+restyled or relabeled it), it falls back to plain text quiescence, but with
+a 90 second period instead of 5, long enough to outlast that silent stretch.
 
 Two more defensive layers went in alongside this, for failure modes that
 aren't specific to Gemini refusing:

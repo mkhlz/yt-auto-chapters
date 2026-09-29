@@ -34,16 +34,27 @@ const COMPOSER_TIMEOUT_MS = 30 * 1000
 // Gemini can respond with a plain-text refusal or error instead of chapters
 // ("I seem to be encountering an error. Can I try something else for you?"
 // is a real one it gives). That never matches parseWebAnswer, so without
-// this the job just sat there until the background worker's own multi-minute
-// timeout gave up — accurate, but slow, when the page has plainly already
-// finished and answered. Once the page stops changing for this long, it's
-// treated as done producing output; if that still isn't a valid answer, it's
-// reported as a failure right away instead of waiting on the outer timeout.
-// This is a "not currently changing" ile check, not a fixed deadline, so a
-// slow-but-working long video is never cut off early — it only fires once
-// generation has visibly stopped, gauged by the page's own text settling
-// rather than any fixed deadline.
-const QUIET_PERIOD_MS = 5000
+// some way to tell it's done, the job just sits until the background
+// worker's own multi-minute timeout gives up.
+//
+// The way to tell is Gemini's own Stop button, which is on screen for
+// exactly as long as it's generating. An earlier version used "the page text
+// stopped changing for 5 seconds" instead, and that was wrong: while Gemini
+// watches a video it can sit for 20+ seconds with the Stop button up and not
+// a single character of page text changing, so a healthy run got reported as
+// failed after about 5 seconds, the window closed, and no chapters ever
+// appeared (observed on a real video: text static from second 1 to second
+// 21, JSON at 21, Stop gone at 22).
+//
+// So: while the Stop button is up, keep waiting no matter what the text
+// does. Once it has been seen and then gone, generation is over, and a short
+// settle period later, still no valid answer means it isn't coming.
+const SETTLE_AFTER_GENERATING_MS = 2000
+// If the Stop button is never seen at all (Gemini relabeled or restyled it,
+// so the check above can't work), fall back to plain text quiescence, but
+// with a period long enough to outlast the silent stretch above rather than
+// the 5 seconds that broke it.
+const QUIET_PERIOD_NO_INDICATOR_MS = 90 * 1000
 
 const loadedAt = Date.now()
 let submitting = false
@@ -51,6 +62,7 @@ let finished = false
 let scanScheduled = false
 let lastObservedText = ""
 let lastObservedChangeAt = 0
+let sawGenerating = false
 
 const isVisible = (element: Element | null): element is HTMLElement => {
   if (!(element instanceof HTMLElement)) {
@@ -80,6 +92,13 @@ const findComposer = () => {
 
   return null
 }
+
+const isGenerating = () =>
+  Array.from(document.querySelectorAll("button")).some((button) =>
+    /stop/i.test(
+      `${button.getAttribute("aria-label") ?? ""} ${button.getAttribute("mattooltip") ?? ""} ${button.title}`
+    )
+  )
 
 const findSendButton = () => {
   const selectors = [
@@ -257,6 +276,14 @@ const captureAnswer = async (job: WebJob) => {
     return
   }
 
+  if (isGenerating()) {
+    sawGenerating = true
+    lastObservedText = bodyText
+    lastObservedChangeAt = Date.now()
+
+    return
+  }
+
   if (bodyText !== lastObservedText) {
     lastObservedText = bodyText
     lastObservedChangeAt = Date.now()
@@ -264,10 +291,12 @@ const captureAnswer = async (job: WebJob) => {
     return
   }
 
-  if (
-    bodyText.trim().length === 0 ||
-    Date.now() - lastObservedChangeAt < QUIET_PERIOD_MS
-  ) {
+  const quietFor = Date.now() - lastObservedChangeAt
+  const quietNeeded = sawGenerating
+    ? SETTLE_AFTER_GENERATING_MS
+    : QUIET_PERIOD_NO_INDICATOR_MS
+
+  if (bodyText.trim().length === 0 || quietFor < quietNeeded) {
     return
   }
 
