@@ -7,6 +7,13 @@ export const IN_FLIGHT_REQUESTS_KEY = "in-flight-chapter-requests"
 // worker, consumed by the gemini.google.com content script.
 export const WEB_JOB_KEY = "gemini-web-job"
 export const SETTINGS_KEY = "settings"
+// Where the user dragged the floating Chapters button to, as a fraction of
+// the room it has to move in on each axis (0 = top/left, 1 = bottom/right),
+// so it lands in the same relative spot at any player size, fullscreen
+// included.
+export const BUTTON_POSITION_KEY = "chapters-button-position"
+
+export type ButtonPosition = { x: number; y: number }
 
 export const GEMINI_APP_URL = "https://gemini.google.com/app"
 export const DEFAULT_MODEL = "gemini-2.5-flash"
@@ -258,7 +265,9 @@ const chapterRules = (options: {
 
   return [
     options.title ? `Video title: ${options.title}` : "",
-    duration ? `Video length: ${duration}. Every timestamp must be before this.` : "",
+    duration
+      ? `Video length: ${duration}. Every timestamp must be before this.`
+      : "",
     "Rules:",
     "- The first chapter starts at 0:00.",
     "- Start a new chapter where the topic actually changes. Use the speech and what is on screen, and put each start time at the moment the new topic begins.",

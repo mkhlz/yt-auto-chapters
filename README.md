@@ -239,6 +239,17 @@ itself, no scrolling, and self-explanatory — the actions row's genuine
 advantage (never fighting video content for contrast) turned out to matter
 less than just being where the video already is.
 
+The button is also draggable now. It was fixed in the top-left corner and sat
+at z-index 65, above YouTube's own overlay layer (`.ytp-overlays-container`,
+59), so anything YouTube showed in that corner (end screen cards, ad
+overlays, the fullscreen title) was covered by it, and clicks meant for those
+elements hit the button instead. It's now at 58, under YouTube's layers, and
+you can drag it anywhere in the player to get it out of the way. The position
+is remembered, stored as a fraction of the room it has to move in rather than
+in pixels, so a spot picked in a small player is the same relative spot in
+fullscreen, and it can't be dragged onto the control bar. A drag doesn't
+count as a click, so it doesn't open the sidebar.
+
 ## Caching, so a video already done never costs another request
 
 Generating chapters costs a Gemini request either way (an API call, or a

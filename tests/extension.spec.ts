@@ -11,6 +11,7 @@ import {
 } from "@playwright/test"
 
 import {
+  BUTTON_POSITION_KEY,
   IN_FLIGHT_REQUESTS_KEY,
   VIDEO_CHAPTERS_KEY,
   type InFlightRequests,
@@ -575,9 +576,7 @@ test("reads the creator's own chapters into the sidebar on videos that already h
 
   // No AI button and no panel of ours: nothing to generate, and YouTube's
   // own panel is already there.
-  await expect(
-    page.locator("#plasmo-summarize-youtube-button")
-  ).toHaveCount(0)
+  await expect(page.locator("#plasmo-summarize-youtube-button")).toHaveCount(0)
   await expect(
     page.locator("#plasmo-summarize-youtube-chapters-host")
   ).toHaveCount(0)
@@ -605,9 +604,9 @@ test("reads the creator's own chapters into the sidebar on videos that already h
   await expect(overlay.locator(".yac-overlay-item").first()).toContainText(
     "Cold open"
   )
-  await expect(
-    overlay.locator(".yac-overlay-item").nth(1)
-  ).toContainText("The main event")
+  await expect(overlay.locator(".yac-overlay-item").nth(1)).toContainText(
+    "The main event"
+  )
 
   // Nothing to regenerate for the creator's own chapters.
   await expect(
@@ -638,9 +637,13 @@ test("marks a video busy while its request is in flight", async ({
   await page.goto("https://www.youtube.com/watch?v=in-flight-video")
   await expect(page.locator("#plasmo-summarize-youtube-button")).toBeVisible()
 
-  await setLocalStorageValue<InFlightRequests>(context, IN_FLIGHT_REQUESTS_KEY, {
-    "in-flight-video": Date.now()
-  })
+  await setLocalStorageValue<InFlightRequests>(
+    context,
+    IN_FLIGHT_REQUESTS_KEY,
+    {
+      "in-flight-video": Date.now()
+    }
+  )
 
   await expect(page.locator("#plasmo-summarize-youtube-button")).toHaveText(
     "Generating chapters..."
@@ -773,6 +776,68 @@ test("renders stored chapters as a native-style toggle, timeline and sidebar ove
   assertNoRuntimeErrors(runtimeErrors)
 })
 
+test("the Chapters button can be dragged out of the way and stays there", async ({
+  context,
+  runtimeErrors
+}) => {
+  await installMockRoutes(context)
+
+  const page = await context.newPage()
+
+  await page.goto("https://www.youtube.com/watch?v=fallback-video")
+  await setLocalStorageValue(context, VIDEO_CHAPTERS_KEY, sampleChapters)
+
+  const button = page.locator("#yac-overlay-button")
+
+  await expect(button).toBeVisible({ timeout: 15_000 })
+
+  // Below YouTube's own overlay layer (59), so whatever YouTube shows in the
+  // same spot isn't covered by it or robbed of its clicks.
+  expect(
+    await button.evaluate((element) => getComputedStyle(element).zIndex)
+  ).toBe("58")
+
+  const before = await button.boundingBox()
+
+  if (!before) {
+    throw new Error("button has no box")
+  }
+
+  await page.mouse.move(
+    before.x + before.width / 2,
+    before.y + before.height / 2
+  )
+  await page.mouse.down()
+  await page.mouse.move(before.x + 200, before.y + 80, { steps: 8 })
+  await page.mouse.up()
+
+  const after = await button.boundingBox()
+
+  expect(after?.x ?? 0).toBeGreaterThan(before.x + 100)
+  expect(after?.y ?? 0).toBeGreaterThan(before.y + 40)
+
+  // A drag is not a click: the sidebar stays closed.
+  await expect(page.locator("#yac-overlay")).toBeHidden()
+
+  const worker = await getExtensionWorker(context)
+  const stored = await worker.evaluate(async (key) => {
+    const result = await chrome.storage.local.get(key)
+
+    return result[key]
+  }, BUTTON_POSITION_KEY)
+
+  expect(stored).toEqual({
+    x: expect.any(Number),
+    y: expect.any(Number)
+  })
+
+  // A plain click still opens it.
+  await button.click()
+  await expect(page.locator("#yac-overlay")).toBeVisible()
+
+  assertNoRuntimeErrors(runtimeErrors)
+})
+
 test("keeps the hovered chapter name visible after YouTube clears its own tooltip text", async ({
   context,
   runtimeErrors
@@ -808,11 +873,11 @@ test("keeps the hovered chapter name visible after YouTube clears its own toolti
 
   // This is what real YouTube does a moment after the mouse stops moving,
   // and is what made the upstream extension's chapter name disappear.
-  await youtubePage.locator(".ytp-tooltip-progress-bar-pill-time-stamp").evaluate(
-    (element) => {
+  await youtubePage
+    .locator(".ytp-tooltip-progress-bar-pill-time-stamp")
+    .evaluate((element) => {
       element.textContent = ""
-    }
-  )
+    })
 
   await youtubePage.waitForTimeout(200)
   await expect(hoverLabel).toBeVisible()

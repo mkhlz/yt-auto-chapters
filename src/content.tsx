@@ -1,6 +1,7 @@
 import type { PlasmoCSConfig } from "plasmo"
 
 import {
+  BUTTON_POSITION_KEY,
   describeChapterResult,
   extractYoutubeVideoId,
   IN_FLIGHT_REQUESTS_KEY,
@@ -10,6 +11,7 @@ import {
   parseTimestampToSeconds,
   SAFE_MAX_VIDEO_SECONDS,
   VIDEO_CHAPTERS_KEY,
+  type ButtonPosition,
   type ChapterMetadata,
   type GeminiChapter,
   type GenerateChaptersMessage,
@@ -43,6 +45,9 @@ let mutationObserverInstalled = false
 let youtubeRefreshScheduled = false
 let generatedChapterPanelOpen = false
 let overlayOpen = false
+// Where the user has dragged the Chapters button, or null for its default
+// corner. Loaded once at startup and kept in sync across tabs.
+let buttonPosition: ButtonPosition | null = null
 // Chapter under the mouse while hovering the seek bar, or null when not hovering.
 let hoveredChapterTitle: string | null = null
 let hoverLabelFrame: number | null = null
@@ -540,7 +545,12 @@ const injectButtonStyles = () => {
       position: absolute;
       top: 10px;
       left: 10px;
-      z-index: 65;
+      /* Below YouTube's own overlay layer (.ytp-overlays-container is 59) on
+         purpose: at 65 this sat on top of whatever YouTube showed in the
+         same corner (end screen cards, ad overlays, the fullscreen title)
+         and swallowed the clicks meant for it. Below it, YouTube's own UI
+         wins wherever the two overlap. */
+      z-index: 58;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -555,9 +565,16 @@ const injectButtonStyles = () => {
       color: #fff;
       font: 500 13px/1 "Roboto", "Arial", sans-serif;
       white-space: nowrap;
-      cursor: pointer;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
       opacity: 1;
       transition: opacity 160ms ease;
+    }
+
+    #${OVERLAY_BUTTON_ID}[data-dragging="true"] {
+      cursor: grabbing;
+      transition: none;
     }
 
     /* Follow YouTube's own control-fade so this doesn't linger over the
@@ -2209,6 +2226,129 @@ const createOverlay = (
   return overlay
 }
 
+const isButtonPosition = (value: unknown): value is ButtonPosition =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as ButtonPosition).x === "number" &&
+  typeof (value as ButtonPosition).y === "number"
+
+// Positions by fraction of the room the button has to move in, not by pixel,
+// so a spot chosen in a small player is the same relative spot in
+// fullscreen. left = margin + x * (container - 2 * margin), then shifted
+// back by x of the button's own width so x = 1 puts its right edge at the
+// margin instead of pushing it out of the player.
+const applyButtonPosition = (button: HTMLElement) => {
+  if (!buttonPosition) {
+    button.style.left = "10px"
+    button.style.top = "10px"
+    button.style.transform = ""
+
+    return
+  }
+
+  const { x, y } = buttonPosition
+
+  button.style.left = `calc(10px + ${x} * (100% - 20px))`
+  button.style.top = `calc(10px + ${y} * (100% - 20px))`
+  button.style.transform = `translate(${-x * 100}%, ${-y * 100}%)`
+}
+
+// A drag moves the button; a click (no real movement) toggles the sidebar.
+// The same pointerup produces a click event either way, so a drag has to
+// suppress the one that follows it.
+const DRAG_THRESHOLD_PX = 4
+// Keeps a dragged button off the player's own control bar, where it would sit
+// on top of the seek bar and buttons.
+const CONTROL_BAR_CLEARANCE_PX = 64
+
+const makeButtonDraggable = (button: HTMLElement) => {
+  let suppressClick = false
+
+  button.addEventListener(
+    "click",
+    (event) => {
+      if (suppressClick) {
+        suppressClick = false
+        event.stopImmediatePropagation()
+      }
+    },
+    true
+  )
+
+  button.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) {
+      return
+    }
+
+    const player = document.getElementById("movie_player")
+
+    if (!player) {
+      return
+    }
+
+    const startX = event.clientX
+    const startY = event.clientY
+    const startRect = button.getBoundingClientRect()
+    let dragging = false
+
+    const move = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX
+      const dy = moveEvent.clientY - startY
+
+      if (!dragging && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) {
+        return
+      }
+
+      dragging = true
+      button.dataset.dragging = "true"
+
+      const playerRect = player.getBoundingClientRect()
+      // The room the button moves in, which is exactly what
+      // applyButtonPosition maps 0..1 onto: its edge from 10px in to 10px
+      // from the far side.
+      const rangeX = playerRect.width - startRect.width - 20
+      const rangeY = playerRect.height - startRect.height - 20
+      // Lower limit for y so the button stays clear of the control bar.
+      const maxY =
+        rangeY > 0
+          ? Math.min(
+              1,
+              (playerRect.height -
+                CONTROL_BAR_CLEARANCE_PX -
+                startRect.height -
+                10) /
+                rangeY
+            )
+          : 0
+      const left = startRect.left - playerRect.left + dx
+      const top = startRect.top - playerRect.top + dy
+
+      buttonPosition = {
+        x: rangeX > 0 ? Math.min(1, Math.max(0, (left - 10) / rangeX)) : 0,
+        y: rangeY > 0 ? Math.min(maxY, Math.max(0, (top - 10) / rangeY)) : 0
+      }
+      applyButtonPosition(button)
+    }
+
+    const end = () => {
+      button.removeEventListener("pointermove", move)
+      button.removeEventListener("pointerup", end)
+      button.removeEventListener("pointercancel", end)
+      delete button.dataset.dragging
+
+      if (dragging && buttonPosition) {
+        suppressClick = true
+        void setLocalStorageValue(BUTTON_POSITION_KEY, buttonPosition)
+      }
+    }
+
+    button.setPointerCapture(event.pointerId)
+    button.addEventListener("pointermove", move)
+    button.addEventListener("pointerup", end)
+    button.addEventListener("pointercancel", end)
+  })
+}
+
 const createOverlayButton = () => {
   const button = document.createElement("button")
 
@@ -2227,6 +2367,8 @@ const createOverlayButton = () => {
     setOverlayVisibility(!overlayOpen)
   })
   isolateFromPlayer(button)
+  makeButtonDraggable(button)
+  applyButtonPosition(button)
 
   return button
 }
@@ -2837,6 +2979,28 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     Object.prototype.hasOwnProperty.call(changes, IN_FLIGHT_REQUESTS_KEY)
   ) {
     scheduleYoutubeRefresh()
+  }
+
+  if (Object.prototype.hasOwnProperty.call(changes, BUTTON_POSITION_KEY)) {
+    const next = changes[BUTTON_POSITION_KEY].newValue
+
+    buttonPosition = isButtonPosition(next) ? next : null
+
+    const button = document.getElementById(OVERLAY_BUTTON_ID)
+
+    if (button) {
+      applyButtonPosition(button)
+    }
+  }
+})
+
+void getLocalStorageValue<unknown>(BUTTON_POSITION_KEY).then((stored) => {
+  buttonPosition = isButtonPosition(stored) ? stored : null
+
+  const button = document.getElementById(OVERLAY_BUTTON_ID)
+
+  if (button) {
+    applyButtonPosition(button)
   }
 })
 
