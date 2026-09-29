@@ -53,6 +53,7 @@ let isHoveringProgressBar = false
 // hides its own preview after the mouse sits still for a moment, which is
 // exactly the case this label needs to keep working through.
 let hoverLabelAnchor: {
+  insideTop?: number
   left: number
   maxWidth?: number
   top: number
@@ -389,11 +390,12 @@ const injectButtonStyles = () => {
       color: #f1f1f1;
     }
 
-    /* Chapter name on the seek bar preview, as a caption band along the
-       bottom edge of the preview thumbnail. Our own element, positioned from
-       the mouse, so YouTube re-rendering its tooltip cannot wipe it. The
-       z-index has to clear YouTube's own preview tooltip (1003), since the
-       label now sits on top of its thumbnail rather than beside it. */
+    /* Chapter name on the seek bar preview, above YouTube's own preview
+       stack (hint and thumbnail) so it covers none of it. Our own element,
+       positioned from the mouse, so YouTube re-rendering its tooltip cannot
+       wipe it. The z-index clears YouTube's preview tooltip (1003) for the
+       one case where it does have to sit over the thumbnail: a player too
+       short to fit it above. */
     #${HOVER_LABEL_ID} {
       position: absolute;
       z-index: 1010;
@@ -1254,20 +1256,27 @@ const positionHoverLabel = () => {
       thumbnail && isVisible(thumbnail)
         ? thumbnail.getBoundingClientRect()
         : tooltipRect
+    const hint = tooltip.querySelector<HTMLElement>(".ytp-tooltip-edu")
+    const stackTop =
+      hint && isVisible(hint)
+        ? Math.min(hint.getBoundingClientRect().top, thumbnailRect.top)
+        : thumbnailRect.top
 
-    // Sits as a caption band along the bottom edge of the preview thumbnail,
-    // inside it. Every spot outside the thumbnail collided with something in
-    // testing: above it is the "Pull up for precise seeking" hint; below it
-    // is the timestamp, which YouTube renders in different elements on
-    // different videos (the pill on one, .ytp-tooltip-text on another), with
-    // only ~14px between the timestamp and the seek bar itself — no room for
-    // a label there without covering the bar. The thumbnail's own box is the
-    // one area YouTube never puts anything else in.
+    // Above the whole preview stack (the "Pull up for precise seeking" hint,
+    // when it's showing, and the thumbnail). Measured on a real player, top
+    // to bottom the stack is hint, 5px gap, thumbnail, 14px gap, timestamp,
+    // 19px gap, seek bar. None of those gaps fit a label, and putting it on
+    // the thumbnail covers the preview image, which is the thing being
+    // looked at. The only free space is above the stack.
     hoverLabelAnchor = {
       left: thumbnailRect.left + thumbnailRect.width / 2 - playerRect.left,
       // The label's bottom edge (see its translate(-50%, -100%)).
-      top: thumbnailRect.bottom - playerRect.top - 6,
-      maxWidth: Math.max(80, thumbnailRect.width - 12)
+      top: stackTop - playerRect.top - 6,
+      // Where it goes only if there's no room above (a short player): the
+      // bottom of the thumbnail. Covers some of the image, but a label
+      // that's cut off by the top of the player is worse.
+      insideTop: thumbnailRect.bottom - playerRect.top - 6,
+      maxWidth: 320
     }
   }
 
@@ -1281,12 +1290,27 @@ const positionHoverLabel = () => {
     label.textContent = hoveredChapterTitle
   }
 
-  label.style.left = `${hoverLabelAnchor.left}px`
-  label.style.top = `${hoverLabelAnchor.top}px`
   label.style.maxWidth = hoverLabelAnchor.maxWidth
     ? `${hoverLabelAnchor.maxWidth}px`
     : ""
   label.hidden = false
+
+  // Needs the label's real size, which only exists once it's shown with its
+  // text and width limit applied.
+  const labelWidth = label.offsetWidth
+  const labelHeight = label.offsetHeight
+  const halfWidth = labelWidth / 2
+  const noRoomAbove = hoverLabelAnchor.top - labelHeight < 4
+
+  label.style.left = `${Math.min(
+    Math.max(hoverLabelAnchor.left, halfWidth + 4),
+    Math.max(halfWidth + 4, playerRect.width - halfWidth - 4)
+  )}px`
+  label.style.top = `${
+    noRoomAbove && hoverLabelAnchor.insideTop !== undefined
+      ? hoverLabelAnchor.insideTop
+      : hoverLabelAnchor.top
+  }px`
 
   // Keep following the mouse/tooltip until the hover ends.
   hoverLabelFrame = window.requestAnimationFrame(positionHoverLabel)

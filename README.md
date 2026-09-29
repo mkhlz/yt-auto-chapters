@@ -49,7 +49,8 @@ bad day.
     A real model dropdown in settings shows a starting list before you've
     entered a key, and your key's actual available models after you test it.
 - **A hover label that survives sitting still.** Point at a spot on the seek
-  bar and the chapter name shows up below the preview thumbnail — and stays
+  bar and the chapter name shows up above YouTube's preview (clear of the thumbnail, the
+  "Pull up for precise seeking" hint and the timestamp) — and stays
   there whether or not the mouse ever moves again, which took genuinely more
   effort than it should have (see below).
 - **A sidebar**, opened from a labeled "Chapters" button floating in the
@@ -108,6 +109,19 @@ The fix was to make that rebuild idempotent: skip it entirely when the
 underlying element hasn't actually changed. There's a regression test
 (`tests/extension.spec.ts`) that fires a burst of unrelated mutations with
 the mouse held still, specifically so this can't quietly come back.
+
+**Where the label goes** took four tries, and the reason is worth keeping.
+YouTube's preview is a stack, and measured on a real player it reads, top to
+bottom: the "Pull up for precise seeking" hint, a 5px gap, the thumbnail, a
+14px gap, the timestamp, a 19px gap, the seek bar. Below the thumbnail landed
+on the timestamp (which YouTube renders in a different element on different
+videos, so the first fix, which cleared one of them, missed on the other).
+Inside the thumbnail covered the preview image, which is the thing being
+looked at. None of the gaps fit a 25px label. The only free space is above
+the whole stack, so that's where it goes, clamped to stay inside the player,
+falling back to the thumbnail's bottom edge only on a player too short to
+fit it above. The placement math was checked on the live page at the left
+edge, middle and right edge of the bar, against every element in the stack.
 
 ## The button getting stuck on "Generating chapters..."
 
