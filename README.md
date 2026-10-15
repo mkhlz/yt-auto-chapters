@@ -303,6 +303,48 @@ reader treats it as optional and falls back to the plain label that used to
 be the only thing stored (`source`, still kept for that reason). Hovering
 the sidebar's title shows this as a readable line (method, model, when).
 
+## Backups, and what removing the extension does
+
+Removing the extension (or clearing the browser's data) deletes everything in
+its storage, including every saved chapter. That's what happened once: it was
+removed and re-added, and every video's chapters were gone. Three things
+exist so that doesn't cost anything again.
+
+- **A backup file, written automatically.** After each successful
+  generation, the whole cache is written to
+  `Downloads\YT Auto Chapters\archive.json` (one fixed file, overwritten each
+  time, and its entry is cleared from the browser's download list so it
+  doesn't pile up there). It's outside the browser's own data, so it survives
+  removing the extension. Turn it off in settings if you'd rather not have
+  it; "Back up now" writes it on demand.
+- **Export and Import**, in settings. Import lives on the full settings page
+  (the toolbar popup closes the moment a file picker takes focus, taking the
+  chosen file with it) and **never replaces chapters you already have**: a
+  video that already has chapters is left alone, and only missing or empty
+  ones are filled in. It accepts this extension's own archive, a plain map of
+  results, or a plain list of `{ videoId, chapters, summary }` rows, and
+  skips unusable entries instead of rejecting the whole file.
+- **Clear asks first**, and says what it costs.
+
+Chapters can also be rebuilt after the fact, because the free method leaves
+every answer in your Gemini chat history: each chat contains the video link
+and the JSON Gemini returned. That's how the 13 videos lost in that removal
+were recovered, by loading each chat and reading its answer back out.
+
+Two bugs found while looking into it:
+
+- **Empty answers were being saved as results.** When Gemini answered with an
+  empty chapter list (the prompt allows it, for a video it can't follow), that
+  was stored as a successful result. Regenerate could therefore replace good
+  chapters with nothing, and an empty entry reads as "not done", so the same
+  video was asked about again, and then again. An empty answer is now a
+  failure: nothing is saved, the previous chapters stay, and with fallback on
+  the other method gets a try.
+- **Concurrent saves could lose a result.** Every save reads the whole cache,
+  adds one video, and writes it all back, so two finishing at the same moment
+  would each start from the same copy and the later write would drop the
+  other's video. Saves now run strictly one at a time.
+
 ## Long videos (films, documentaries, lectures)
 
 Most videos comfortably fit within what one request can process. The one

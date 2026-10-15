@@ -1,17 +1,22 @@
 import { useEffect, useState } from "react"
 
+import { buildArchive, mergeResults, parseArchive } from "~archive"
 import {
+  ARCHIVE_FILE,
   DEFAULT_MODEL,
   SETTINGS_KEY,
   VIDEO_CHAPTERS_KEY,
   withSettingDefaults,
+  type BackupNowResponse,
   type ListModelsResponse,
-  type Settings
+  type Settings,
+  type StoredGeminiChapterResults
 } from "~chapters"
 
 import "./style.css"
 
-const label = "plasmo-block plasmo-text-xs plasmo-font-semibold plasmo-uppercase plasmo-tracking-wide plasmo-text-[#606060]"
+const label =
+  "plasmo-block plasmo-text-xs plasmo-font-semibold plasmo-uppercase plasmo-tracking-wide plasmo-text-[#606060]"
 const input =
   "plasmo-mt-1 plasmo-w-full plasmo-rounded-lg plasmo-border plasmo-border-[#d0d0d0] plasmo-bg-white plasmo-px-3 plasmo-py-2 plasmo-text-sm plasmo-text-[#0f0f0f]"
 const button =
@@ -23,15 +28,34 @@ const button =
 // names move on faster than this list will be kept in sync, so treat this
 // one as a reasonable starting point rather than the current truth.
 const CURATED_MODELS: { displayName: string; name: string }[] = [
-  { displayName: "Gemini 3.8 Flash — newest, most capable Flash", name: "gemini-3.8-flash" },
-  { displayName: "Gemini 2.5 Pro — most capable overall, slower and pricier", name: "gemini-2.5-pro" },
-  { displayName: "Gemini 2.5 Flash — default here, fast and cheap", name: "gemini-2.5-flash" },
-  { displayName: "Gemini 2.5 Flash-Lite — fastest, cheapest", name: "gemini-2.5-flash-lite" }
+  {
+    displayName: "Gemini 3.8 Flash — newest, most capable Flash",
+    name: "gemini-3.8-flash"
+  },
+  {
+    displayName: "Gemini 2.5 Pro — most capable overall, slower and pricier",
+    name: "gemini-2.5-pro"
+  },
+  {
+    displayName: "Gemini 2.5 Flash — default here, fast and cheap",
+    name: "gemini-2.5-flash"
+  },
+  {
+    displayName: "Gemini 2.5 Flash-Lite — fastest, cheapest",
+    name: "gemini-2.5-flash-lite"
+  }
 ]
 
 const CUSTOM_MODEL_VALUE = "__custom__"
 
-export const SettingsForm = () => {
+// Importing needs a file picker, and the toolbar popup closes the moment the
+// picker takes focus, taking the file chosen with it. So the popup only
+// offers export, and points to the full settings page for import.
+export const SettingsForm = ({
+  standalone = false
+}: {
+  standalone?: boolean
+}) => {
   const [settings, setSettings] = useState<Settings>(withSettingDefaults({}))
   const [models, setModels] = useState<{ displayName: string; name: string }[]>(
     []
@@ -99,10 +123,82 @@ export const SettingsForm = () => {
   // The curated list until a key has been checked; the real list after.
   const modelOptions = models.length > 0 ? models : CURATED_MODELS
 
+  const getResults = async () =>
+    ((await chrome.storage.local.get(VIDEO_CHAPTERS_KEY))[VIDEO_CHAPTERS_KEY] ??
+      {}) as StoredGeminiChapterResults
+
   const clearCache = async () => {
+    if (
+      !window.confirm(
+        `Delete the saved chapters for ${cachedCount} videos? Without a backup or export they can't be recovered, and each one costs a Gemini request to generate again.`
+      )
+    ) {
+      return
+    }
+
     await chrome.storage.local.remove(VIDEO_CHAPTERS_KEY)
     setCachedCount(0)
     setStatus("Cleared saved chapters")
+  }
+
+  const exportChapters = async () => {
+    const results = await getResults()
+
+    if (Object.keys(results).length === 0) {
+      setStatus("Nothing saved yet to export")
+
+      return
+    }
+
+    const archive = buildArchive(results, chrome.runtime.getManifest().version)
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(archive, null, 2)], {
+        type: "application/json"
+      })
+    )
+    const link = document.createElement("a")
+
+    link.href = url
+    link.download = `yt-auto-chapters-${new Date().toISOString().slice(0, 10)}.json`
+    link.click()
+    URL.revokeObjectURL(url)
+    setStatus(`Exported ${archive.count} videos`)
+  }
+
+  const importChapters = async (file: File | undefined) => {
+    if (!file) {
+      return
+    }
+
+    try {
+      const { results, skipped } = parseArchive(await file.text())
+      const { added, kept, merged } = mergeResults(await getResults(), results)
+
+      await chrome.storage.local.set({ [VIDEO_CHAPTERS_KEY]: merged })
+      setCachedCount(Object.keys(merged).length)
+      setStatus(
+        `Imported ${added} new videos. ${kept} already had chapters and were left alone.` +
+          (skipped > 0
+            ? ` ${skipped} entries in the file were unusable and skipped.`
+            : "")
+      )
+    } catch (error) {
+      setStatus(
+        `Import failed: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  }
+
+  const backupNow = async () => {
+    const response: BackupNowResponse = await chrome.runtime.sendMessage({
+      type: "BACKUP_NOW"
+    })
+
+    setStatus(
+      response.ok
+        ? `Backed up ${response.count} videos to Downloads\\${response.path.replace("/", "\\")}`
+        : `Backup failed: ${response.error}`
+    )
   }
 
   return (
@@ -143,8 +239,8 @@ export const SettingsForm = () => {
             <b>Gemini API (your key)</b>
             <br />
             <span className="plasmo-text-[#606060]">
-              More reliable. Free tier covers about 8 hours of video a day;
-              paid keys are billed per use.
+              More reliable. Free tier covers about 8 hours of video a day; paid
+              keys are billed per use.
             </span>
           </span>
         </label>
@@ -170,10 +266,10 @@ export const SettingsForm = () => {
 
       <div className="plasmo-rounded-lg plasmo-border plasmo-border-[#e5e5e5] plasmo-p-3">
         <p className="plasmo-text-xs plasmo-text-[#606060]">
-          The key and model below are only used for <b>Gemini API</b> mode
-          (as main method or as fallback). The free web mode uses whatever
-          model your Gemini account has selected at gemini.google.com; there
-          is nothing to configure for it here.
+          The key and model below are only used for <b>Gemini API</b> mode (as
+          main method or as fallback). The free web mode uses whatever model
+          your Gemini account has selected at gemini.google.com; there is
+          nothing to configure for it here.
         </p>
       </div>
 
@@ -218,7 +314,9 @@ export const SettingsForm = () => {
               {model.displayName}
             </option>
           ))}
-          <option value={CUSTOM_MODEL_VALUE}>Custom (type a model id)...</option>
+          <option value={CUSTOM_MODEL_VALUE}>
+            Custom (type a model id)...
+          </option>
         </select>
         {customModel && (
           <input
@@ -251,17 +349,80 @@ export const SettingsForm = () => {
         </button>
       </div>
 
-      <div className="plasmo-flex plasmo-items-center plasmo-justify-between plasmo-border-t plasmo-border-[#e5e5e5] plasmo-pt-3 plasmo-text-sm">
-        <span className="plasmo-text-[#606060]">
-          {cachedCount} videos with saved chapters
-        </span>
-        <button
-          type="button"
-          className="plasmo-text-sm plasmo-text-[#cc0000] disabled:plasmo-opacity-50"
-          disabled={cachedCount === 0}
-          onClick={() => void clearCache()}>
-          Clear
-        </button>
+      <div className="plasmo-grid plasmo-gap-3 plasmo-border-t plasmo-border-[#e5e5e5] plasmo-pt-3 plasmo-text-sm">
+        <div className="plasmo-flex plasmo-items-center plasmo-justify-between">
+          <span className="plasmo-font-medium">
+            {cachedCount} videos with saved chapters
+          </span>
+          <button
+            type="button"
+            className="plasmo-text-sm plasmo-text-[#cc0000] disabled:plasmo-opacity-50"
+            disabled={cachedCount === 0}
+            onClick={() => void clearCache()}>
+            Clear
+          </button>
+        </div>
+
+        <p className="plasmo-text-xs plasmo-text-[#606060]">
+          A video that's already saved is never sent to Gemini again; its
+          chapters load straight from here. Removing the extension deletes this,
+          so keep a backup.
+        </p>
+
+        <label className="plasmo-flex plasmo-items-start plasmo-gap-2">
+          <input
+            type="checkbox"
+            className="plasmo-mt-1"
+            checked={settings.autoBackup}
+            onChange={(event) => update("autoBackup", event.target.checked)}
+          />
+          <span>
+            Back up to a file after each generation
+            <span className="plasmo-block plasmo-text-xs plasmo-text-[#606060]">
+              {"Downloads\\" + ARCHIVE_FILE.replace("/", "\\")}, overwritten
+              each time. Press Save to apply.
+            </span>
+          </span>
+        </label>
+
+        <div className="plasmo-flex plasmo-flex-wrap plasmo-gap-2">
+          <button
+            type="button"
+            className={`${button} plasmo-bg-[#f2f2f2]`}
+            disabled={cachedCount === 0}
+            onClick={() => void backupNow()}>
+            Back up now
+          </button>
+          <button
+            type="button"
+            className={`${button} plasmo-bg-[#f2f2f2]`}
+            disabled={cachedCount === 0}
+            onClick={() => void exportChapters()}>
+            Export
+          </button>
+          {standalone ? (
+            <label
+              className={`${button} plasmo-cursor-pointer plasmo-bg-[#f2f2f2]`}>
+              Import
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="plasmo-hidden"
+                onChange={(event) => {
+                  void importChapters(event.target.files?.[0])
+                  event.target.value = ""
+                }}
+              />
+            </label>
+          ) : (
+            <button
+              type="button"
+              className={`${button} plasmo-bg-[#f2f2f2]`}
+              onClick={() => void chrome.runtime.openOptionsPage()}>
+              Import (opens full settings)
+            </button>
+          )}
+        </div>
       </div>
 
       {status && (

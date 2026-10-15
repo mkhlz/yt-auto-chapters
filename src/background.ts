@@ -2,9 +2,11 @@
 // primary method (free Gemini web tab, or Gemini API with the user's key) and
 // falls back to the other method when the primary one fails.
 
+import { buildArchive, trimResults } from "~archive"
 import {
   API_TIMEOUT_CEILING_MS,
   API_TIMEOUT_FLOOR_MS,
+  ARCHIVE_FILE,
   buildChapterPrompt,
   buildWebPrompt,
   CHAPTER_RESPONSE_SCHEMA,
@@ -13,7 +15,6 @@ import {
   GEMINI_APP_URL,
   IN_FLIGHT_REQUESTS_KEY,
   IN_FLIGHT_TTL_MS,
-  MAX_STORED_RESULTS,
   normalizeGeminiChapters,
   PROMPT_VERSION,
   SETTINGS_KEY,
@@ -22,6 +23,8 @@ import {
   WEB_JOB_TIMEOUT_CEILING_MS,
   WEB_JOB_TIMEOUT_FLOOR_MS,
   withSettingDefaults,
+  type BackupNowMessage,
+  type BackupNowResponse,
   type ChapterMetadata,
   type ChapterSource,
   type GeminiChapter,
@@ -95,7 +98,28 @@ const getStoredResults = async () => {
   return (stored[VIDEO_CHAPTERS_KEY] ?? {}) as StoredGeminiChapterResults
 }
 
-const storeResult = async (
+// Every generation reads the whole cache, adds its video, and writes the
+// whole cache back. Two finishing at the same moment (a second tab, a
+// regenerate while another video completes) would each read the same
+// starting cache and the later write would silently drop the other's
+// result, so writes are strictly one at a time.
+let storeChain: Promise<unknown> = Promise.resolve()
+
+const storeResult = (
+  payload: GenerateChaptersMessage["payload"],
+  outcome: GenerationOutcome,
+  usedFallback: boolean
+) => {
+  const run = storeChain.then(() =>
+    storeResultNow(payload, outcome, usedFallback)
+  )
+
+  storeChain = run.catch(() => undefined)
+
+  return run
+}
+
+const storeResultNow = async (
   payload: GenerateChaptersMessage["payload"],
   outcome: GenerationOutcome,
   usedFallback: boolean
@@ -125,17 +149,75 @@ const storeResult = async (
     videoUrl
   }
 
-  const ids = Object.keys(results)
+  await chrome.storage.local.set({
+    [VIDEO_CHAPTERS_KEY]: trimResults(results)
+  })
+}
 
-  if (ids.length > MAX_STORED_RESULTS) {
-    ids
-      .sort((a, b) => results[a].capturedAt - results[b].capturedAt)
-      .slice(0, ids.length - MAX_STORED_RESULTS)
-      .forEach((id) => delete results[id])
+// ------------------------------------------------------------ Backup file
+
+// Extension storage is deleted when the extension is removed, and so is
+// everything cached in it. The backup is a plain file in Downloads, outside
+// the browser's own data, so removing and re-adding the extension (or
+// clearing browser data) doesn't lose the chapters: import it from the
+// settings page and they're back.
+const backupDownloadIds = new Set<number>()
+
+const toBase64 = (text: string) => {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ""
+
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   }
 
-  await chrome.storage.local.set({ [VIDEO_CHAPTERS_KEY]: results })
+  return btoa(binary)
 }
+
+const writeArchiveBackup = async (): Promise<BackupNowResponse> => {
+  const results = await getStoredResults()
+  const count = Object.keys(results).length
+
+  if (count === 0) {
+    return { error: "Nothing saved yet", ok: false }
+  }
+
+  const archive = buildArchive(results, chrome.runtime.getManifest().version)
+
+  try {
+    const id = await chrome.downloads.download({
+      conflictAction: "overwrite",
+      filename: ARCHIVE_FILE,
+      saveAs: false,
+      url: `data:application/json;base64,${toBase64(JSON.stringify(archive, null, 2))}`
+    })
+
+    backupDownloadIds.add(id)
+
+    return { count, ok: true, path: ARCHIVE_FILE }
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      ok: false
+    }
+  }
+}
+
+// Each backup would otherwise add a line to the browser's download list, and
+// it runs after every generation. The file stays; only the list entry goes.
+chrome.downloads.onChanged.addListener((delta) => {
+  if (
+    backupDownloadIds.has(delta.id) &&
+    (delta.state?.current === "complete" ||
+      delta.state?.current === "interrupted")
+  ) {
+    backupDownloadIds.delete(delta.id)
+
+    if (delta.state.current === "complete") {
+      void chrome.downloads.erase({ id: delta.id })
+    }
+  }
+})
 
 // ---------------------------------------------------------------- API method
 
@@ -442,7 +524,22 @@ const generate = async (
             ? await runApi(payload, settings)
             : await runWeb(payload, settings)
 
+        // A "successful" answer with no chapters used to be saved as if it
+        // were a result. That meant Regenerate could replace good chapters
+        // with an empty list, and the empty entry read as "not done", so the
+        // same video was queried again and again. It's a failure instead,
+        // which also lets the other method have a go.
+        if (outcome.chapters.length === 0) {
+          throw new Error(
+            "it answered, but found no chapters it was confident about"
+          )
+        }
+
         await storeResult(payload, outcome, method !== settings.primary)
+
+        if (settings.autoBackup) {
+          await writeArchiveBackup()
+        }
 
         return { chapterCount: outcome.chapters.length, ok: true }
       } catch (error) {
@@ -507,6 +604,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       void generate((message as GenerateChaptersMessage).payload).then(
         sendResponse
       )
+
+      return true
+
+    case "BACKUP_NOW":
+      void writeArchiveBackup().then(sendResponse)
 
       return true
 

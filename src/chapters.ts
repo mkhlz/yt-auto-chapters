@@ -15,6 +15,10 @@ export const BUTTON_POSITION_KEY = "chapters-button-position"
 
 export type ButtonPosition = { x: number; y: number }
 
+// Relative to the browser's Downloads folder. One fixed name, overwritten each
+// time, so it's always the current full copy rather than a pile of files.
+export const ARCHIVE_FILE = "YT Auto Chapters/archive.json"
+
 export const GEMINI_APP_URL = "https://gemini.google.com/app"
 export const DEFAULT_MODEL = "gemini-2.5-flash"
 // Keep storage bounded; oldest results are dropped past this.
@@ -157,6 +161,10 @@ export type InFlightRequests = Record<string, number>
 
 export type Settings = {
   apiKey: string
+  // After each successful generation, write the whole saved-chapters cache to
+  // a file in Downloads (ARCHIVE_FILE), so it survives removing the extension
+  // or clearing the browser's data, both of which wipe extension storage.
+  autoBackup: boolean
   // Try the other method when the primary one fails.
   fallback: boolean
   // Close the Gemini tab after its answer is read. The chat stays in the
@@ -168,6 +176,7 @@ export type Settings = {
 
 export const DEFAULT_SETTINGS: Settings = {
   apiKey: "",
+  autoBackup: true,
   closeWebTab: true,
   fallback: true,
   model: DEFAULT_MODEL,
@@ -226,6 +235,12 @@ export type GenerateChaptersMessage = {
   }
   type: "GENERATE_CHAPTERS"
 }
+
+export type BackupNowMessage = { type: "BACKUP_NOW" }
+
+export type BackupNowResponse =
+  | { count: number; ok: true; path: string }
+  | { error: string; ok: false }
 
 export type ListModelsMessage = {
   payload: { apiKey: string }
