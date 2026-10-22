@@ -358,24 +358,53 @@ end get thin or unreliable rather than the request failing outright.
 
 What this extension does about it:
 
-- **A heads-up, not a block.** Clicking Generate Chapters on a video longer
-  than 3 hours shows a confirmation explaining this, rather than silently
-  producing weak chapters near the end or silently refusing. Say yes and it
-  proceeds normally.
+- **With a Gemini API key, a long video is processed in sections.** The API
+  can be pointed at a time range of a video (`videoMetadata` with
+  `startOffset` and `endOffset` on the video part), so anything over 3 hours
+  is cut into sections of about 90 minutes (a short leftover is folded into
+  the section before it, since a 5-minute tail has too little to chapter),
+  each sent as its own request, one after another. Each section is told it's
+  section N of M, covering a specific stretch, and to time everything from
+  its own start. The answers are shifted onto the whole video's timeline and
+  joined: chapters are clamped into their section, a chapter that continues
+  across a cut isn't repeated, and if a section reports whole-video
+  timestamps instead of section-relative ones, they're used as they are
+  rather than shifted twice. A failing section is retried once (unless it's
+  a bad key or an exhausted quota, which a retry can't fix), and one short
+  text-only request combines the section summaries into one. The result is
+  stored with how many sections it took.
+- **It's chosen automatically.** Past 3 hours with a key set, the API method
+  runs first even if the free web method is your main one, because the web
+  method is given only the video's link and has no way to ask for a time
+  range. It falls back to the web method only if the API fails and fallback
+  is on. No dialog, since there's nothing to warn about.
+- **Without a key, it asks first.** The free web method hands Gemini the
+  whole video, and past 3 hours the back half gets thin or missing, so
+  clicking Generate Chapters on a video that long shows a confirmation that
+  says so, and that adding an API key makes long videos work properly.
 - **Timeouts scale with the video**, instead of a fixed one that could cut
   off a legitimately long-running request for a multi-hour film before
   Gemini finishes (`computeProcessingTimeoutMs` in `src/chapters.ts`, used by
-  both methods). A short clip still fails fast if something's actually
-  wrong; a 3-hour film gets real headroom.
+  both methods). Each section gets its own, sized to the section.
 - **The free API tier has its own daily cap** independent of any single
-  video's length: about 8 hours of video processing per day. Generating
-  chapters for several long videos back to back on a free key can hit this;
-  it isn't something this extension can see coming or work around, only
-  surface as whatever error the API returns for it.
+  video's length: about 8 hours of video processing per day. A 4-hour video
+  uses 4 of those hours however it's sectioned, so a couple of long videos
+  back to back on a free key can hit it. That isn't something this extension
+  can see coming; it surfaces as the API's own quota error, and the sections
+  already done are not kept (a partial set of chapters would be worse than
+  none), so the whole video is retried from the start next time.
 
-None of this applies to the free **Gemini web** method's own model choice or
-limits, which aren't something this extension can inspect — whatever
-gemini.google.com can handle for a pasted video link is what you get there.
+One thing not verified against the live API: the request format
+(`videoMetadata` as a sibling of `fileData` in the same part, offsets as
+strings like `"5400s"`) comes from Google's API reference, and the logic is
+tested end to end against a fake API (`tests/sections.spec.ts`), but it
+hasn't been run against the real one. The one thing the docs don't say is
+whether timestamps in the answer are relative to the clip or to the original
+video, which is why both are handled.
+
+The free **Gemini web** method's own model choice and limits aren't something
+this extension can inspect: whatever gemini.google.com can handle for a
+pasted video link is what you get there.
 
 ## Known interactions with other extensions
 

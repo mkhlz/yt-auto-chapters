@@ -8,6 +8,7 @@ import {
   API_TIMEOUT_FLOOR_MS,
   ARCHIVE_FILE,
   buildChapterPrompt,
+  buildChunkPrompt,
   buildWebPrompt,
   CHAPTER_RESPONSE_SCHEMA,
   computeProcessingTimeoutMs,
@@ -15,8 +16,11 @@ import {
   GEMINI_APP_URL,
   IN_FLIGHT_REQUESTS_KEY,
   IN_FLIGHT_TTL_MS,
+  mergeChunkChapters,
   normalizeGeminiChapters,
+  planChunks,
   PROMPT_VERSION,
+  SAFE_MAX_VIDEO_SECONDS,
   SETTINGS_KEY,
   VIDEO_CHAPTERS_KEY,
   WEB_JOB_KEY,
@@ -35,6 +39,7 @@ import {
   type ListModelsResponse,
   type Settings,
   type StoredGeminiChapterResults,
+  type VideoChunk,
   type WebJob,
   type WebJobResultMessage
 } from "~chapters"
@@ -43,6 +48,8 @@ const API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 type GenerationOutcome = {
   chapters: GeminiChapter[]
+  // Set when a long video was processed in sections.
+  chunks?: number
   method: ChapterSource
   // Only set for method "api".
   model?: string
@@ -128,6 +135,7 @@ const storeResultNow = async (
   const results = await getStoredResults()
   const generatedAt = Date.now()
   const metadata: ChapterMetadata = {
+    chunks: outcome.chunks,
     extensionVersion: chrome.runtime.getManifest().version,
     generatedAt,
     method: outcome.method,
@@ -237,20 +245,17 @@ const describeApiError = (status: number, message: string) => {
   return message || `API error ${status}`
 }
 
-const runApi = async (
-  payload: GenerateChaptersMessage["payload"],
-  settings: Settings
-): Promise<GenerationOutcome> => {
-  if (!settings.apiKey) {
-    throw new NeedsKeyError("No API key set")
-  }
+type GeminiPart = Record<string, unknown>
 
+// One generateContent call. With a schema the answer is forced to that JSON
+// shape; without one it's plain text. Returns the answer's text.
+const requestGemini = async (
+  settings: Settings,
+  parts: GeminiPart[],
+  timeoutMs: number,
+  options: { longVideo: boolean; schema?: object }
+): Promise<string> => {
   const controller = new AbortController()
-  const timeoutMs = computeProcessingTimeoutMs(
-    payload.durationSeconds,
-    API_TIMEOUT_FLOOR_MS,
-    API_TIMEOUT_CEILING_MS
-  )
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
@@ -258,21 +263,14 @@ const runApi = async (
       `${API_BASE}/models/${encodeURIComponent(settings.model)}:generateContent`,
       {
         body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                // Gemini reads public YouTube videos straight from the URL.
-                { fileData: { fileUri: payload.videoUrl } },
-                { text: buildChapterPrompt(payload) }
-              ],
-              role: "user"
-            }
-          ],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseSchema: CHAPTER_RESPONSE_SCHEMA,
-            temperature: 0.2
-          }
+          contents: [{ parts, role: "user" }],
+          generationConfig: options.schema
+            ? {
+                responseMimeType: "application/json",
+                responseSchema: options.schema,
+                temperature: 0.2
+              }
+            : { temperature: 0.2 }
         }),
         headers: {
           "Content-Type": "application/json",
@@ -300,21 +298,12 @@ const runApi = async (
       throw new Error(`API returned no answer${reason ? ` (${reason})` : ""}`)
     }
 
-    const parsed = JSON.parse(text) as { chapters?: unknown; summary?: unknown }
-
-    return {
-      chapters: normalizeGeminiChapters(parsed.chapters),
-      method: "api",
-      model: settings.model,
-      summary: typeof parsed.summary === "string" ? parsed.summary : ""
-    }
+    return text
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error(
         `API request timed out after ${Math.round(timeoutMs / 60000)} min` +
-          (payload.durationSeconds &&
-          payload.durationSeconds > 60 * 60 &&
-          timeoutMs >= API_TIMEOUT_CEILING_MS
+          (options.longVideo && timeoutMs >= API_TIMEOUT_CEILING_MS
             ? " (this is a long video; very long films can exceed what a single request can process)"
             : "")
       )
@@ -323,6 +312,173 @@ const runApi = async (
     throw error
   } finally {
     clearTimeout(timeout)
+  }
+}
+
+const parseChapterAnswer = (text: string) => {
+  const parsed = JSON.parse(text) as { chapters?: unknown; summary?: unknown }
+
+  return {
+    chapters: normalizeGeminiChapters(parsed.chapters),
+    summary: typeof parsed.summary === "string" ? parsed.summary : ""
+  }
+}
+
+const runApi = async (
+  payload: GenerateChaptersMessage["payload"],
+  settings: Settings
+): Promise<GenerationOutcome> => {
+  if (!settings.apiKey) {
+    throw new NeedsKeyError("No API key set")
+  }
+
+  if (
+    payload.durationSeconds !== null &&
+    payload.durationSeconds > SAFE_MAX_VIDEO_SECONDS
+  ) {
+    return runApiInSections(payload, settings, payload.durationSeconds)
+  }
+
+  const text = await requestGemini(
+    settings,
+    [
+      // Gemini reads public YouTube videos straight from the URL.
+      { fileData: { fileUri: payload.videoUrl } },
+      { text: buildChapterPrompt(payload) }
+    ],
+    computeProcessingTimeoutMs(
+      payload.durationSeconds,
+      API_TIMEOUT_FLOOR_MS,
+      API_TIMEOUT_CEILING_MS
+    ),
+    {
+      longVideo: Boolean(
+        payload.durationSeconds && payload.durationSeconds > 60 * 60
+      ),
+      schema: CHAPTER_RESPONSE_SCHEMA
+    }
+  )
+
+  return { ...parseChapterAnswer(text), method: "api", model: settings.model }
+}
+
+// Past what one request can take in (about 3 hours), the video goes in as a
+// series of time ranges, one request each, run one after another so they
+// don't trip rate limits together, and the chapters are joined afterwards.
+// A failing section is retried once, unless the failure is one a retry can't
+// fix (a bad key, an exhausted quota). Whatever a section reports is shifted
+// onto the whole video's timeline by mergeChunkChapters.
+const runApiInSections = async (
+  payload: GenerateChaptersMessage["payload"],
+  settings: Settings,
+  durationSeconds: number
+): Promise<GenerationOutcome> => {
+  const chunks = planChunks(durationSeconds)
+  const sections: { chapters: GeminiChapter[]; chunk: VideoChunk }[] = []
+  const summaries: string[] = []
+
+  for (const [index, chunk] of chunks.entries()) {
+    const parts: GeminiPart[] = [
+      {
+        fileData: { fileUri: payload.videoUrl },
+        videoMetadata: {
+          endOffset: `${chunk.endSeconds}s`,
+          startOffset: `${chunk.startSeconds}s`
+        }
+      },
+      {
+        text: buildChunkPrompt({
+          chunk,
+          part: index + 1,
+          parts: chunks.length,
+          title: payload.title
+        })
+      }
+    ]
+    const timeoutMs = computeProcessingTimeoutMs(
+      chunk.endSeconds - chunk.startSeconds,
+      API_TIMEOUT_FLOOR_MS,
+      API_TIMEOUT_CEILING_MS
+    )
+    let answer: ReturnType<typeof parseChapterAnswer> | null = null
+    let lastError: unknown = null
+
+    for (let attempt = 0; attempt < 2 && !answer; attempt += 1) {
+      try {
+        answer = parseChapterAnswer(
+          await requestGemini(settings, parts, timeoutMs, {
+            longVideo: true,
+            schema: CHAPTER_RESPONSE_SCHEMA
+          })
+        )
+      } catch (error) {
+        lastError = error
+
+        if (/key|quota|not allowed/i.test(String(lastError))) {
+          break
+        }
+      }
+    }
+
+    if (!answer) {
+      throw new Error(
+        `part ${index + 1} of ${chunks.length} failed: ${
+          lastError instanceof Error ? lastError.message : String(lastError)
+        }`
+      )
+    }
+
+    sections.push({ chapters: answer.chapters, chunk })
+
+    if (answer.summary) {
+      summaries.push(answer.summary)
+    }
+  }
+
+  return {
+    chapters: mergeChunkChapters(sections),
+    chunks: chunks.length,
+    method: "api",
+    model: settings.model,
+    summary: await combineSummaries(settings, payload.title, summaries)
+  }
+}
+
+// One short text-only request to turn the per-section summaries into one
+// summary of the whole video. If it fails, the section summaries are joined
+// instead; a worse summary isn't worth failing chapters that took several
+// requests to produce.
+const combineSummaries = async (
+  settings: Settings,
+  title: string,
+  summaries: string[]
+) => {
+  if (summaries.length <= 1) {
+    return summaries[0] ?? ""
+  }
+
+  try {
+    const text = await requestGemini(
+      settings,
+      [
+        {
+          text: [
+            `These are summaries of consecutive sections of one long video${title ? ` titled "${title}"` : ""}.`,
+            "Write a single summary of the whole video in 2 to 3 plain English sentences.",
+            "Answer with the summary only.",
+            ...summaries.map(
+              (summary, index) => `Section ${index + 1}: ${summary}`
+            )
+          ].join("\n")
+        }
+      ],
+      API_TIMEOUT_FLOOR_MS,
+      { longVideo: false }
+    )
+
+    return text.trim() || summaries.join(" ")
+  } catch {
+    return summaries.join(" ")
   }
 }
 
@@ -502,10 +658,21 @@ const generate = async (
   }
 
   const settings = await getSettings()
-  const other: ChapterSource = settings.primary === "api" ? "web" : "api"
+  // Past what one request can take in, only the API method can handle the
+  // video properly, by processing it in time-range sections. The web method
+  // is given just the video's link and has no way to ask for a range, so a
+  // long video goes to the API first when there's a key, whatever the
+  // configured main method is, and falls back to the web method only if the
+  // API fails.
+  const isLong =
+    payload.durationSeconds !== null &&
+    payload.durationSeconds > SAFE_MAX_VIDEO_SECONDS
+  const primary: ChapterSource =
+    isLong && settings.apiKey ? "api" : settings.primary
+  const other: ChapterSource = primary === "api" ? "web" : "api"
   const methods: ChapterSource[] = settings.fallback
-    ? [settings.primary, other]
-    : [settings.primary]
+    ? [primary, other]
+    : [primary]
   const errors: string[] = []
   const stopKeepAlive = keepAlive()
 
@@ -514,7 +681,7 @@ const generate = async (
   try {
     for (const method of methods) {
       // An unconfigured API is not worth reporting when it is only the backup.
-      if (method === "api" && !settings.apiKey && method !== settings.primary) {
+      if (method === "api" && !settings.apiKey && method !== primary) {
         continue
       }
 
@@ -535,7 +702,7 @@ const generate = async (
           )
         }
 
-        await storeResult(payload, outcome, method !== settings.primary)
+        await storeResult(payload, outcome, method !== primary)
 
         if (settings.autoBackup) {
           await writeArchiveBackup()

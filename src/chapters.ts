@@ -105,6 +105,8 @@ export type ChapterMetadata = {
   // Gemini's own web app had selected at the time, which isn't observable.
   model?: string
   promptVersion: number
+  // Set when a video too long for one request was processed in sections.
+  chunks?: number
   // True when this came from the fallback method because the configured
   // primary failed for this request.
   usedFallback: boolean
@@ -492,4 +494,145 @@ export const normalizeGeminiChapters = (value: unknown): GeminiChapter[] => {
   return Array.from(chaptersByStart.entries())
     .sort(([leftSeconds], [rightSeconds]) => leftSeconds - rightSeconds)
     .map(([, chapter]) => chapter)
+}
+
+// ----------------------------------------------------------- Long videos
+
+// A video past SAFE_MAX_VIDEO_SECONDS doesn't fit in one request, but the API
+// can be pointed at a time range of it (videoMetadata startOffset/endOffset
+// on the video part), so a long video is processed as a series of sections
+// that each fit comfortably, and the chapters are joined afterwards.
+// 90 minutes is about 540k tokens at the default video resolution, well
+// inside a 1M window with room for the prompt and the answer.
+export const CHUNK_SECONDS = 90 * 60
+// A short leftover is folded into the section before it rather than making a
+// section of its own: a 5-minute tail has too little context to chapter.
+export const MIN_LAST_CHUNK_SECONDS = 10 * 60
+
+export type VideoChunk = { endSeconds: number; startSeconds: number }
+
+export const planChunks = (durationSeconds: number): VideoChunk[] => {
+  const total = Math.floor(durationSeconds)
+
+  if (total <= SAFE_MAX_VIDEO_SECONDS) {
+    return [{ endSeconds: total, startSeconds: 0 }]
+  }
+
+  let count = Math.ceil(total / CHUNK_SECONDS)
+
+  if (
+    count > 1 &&
+    total - (count - 1) * CHUNK_SECONDS < MIN_LAST_CHUNK_SECONDS
+  ) {
+    count -= 1
+  }
+
+  const chunks: VideoChunk[] = []
+
+  for (let i = 0; i < count; i += 1) {
+    chunks.push({
+      endSeconds: i === count - 1 ? total : (i + 1) * CHUNK_SECONDS,
+      startSeconds: i * CHUNK_SECONDS
+    })
+  }
+
+  return chunks
+}
+
+// Same rules as a whole-video request, plus what this section is and how to
+// time things, since the model sees only a slice of the video.
+export const buildChunkPrompt = (options: {
+  chunk: VideoChunk
+  part: number
+  parts: number
+  title: string
+}) => {
+  const length = options.chunk.endSeconds - options.chunk.startSeconds
+
+  return [
+    `Create navigation chapters for the attached YouTube video, like the chapters a careful creator would add to the description. The attached video is only section ${options.part} of ${options.parts} of a longer video (it runs from ${formatTimestamp(options.chunk.startSeconds)} to ${formatTimestamp(options.chunk.endSeconds)} of the whole), so chapter only what is in this section.`,
+    `Time every chapter from the start of THIS section, which is 0:00. Do not add any offset for where the section sits in the whole video.`,
+    ...chapterRules({ durationSeconds: length, title: options.title }).filter(
+      // The whole-video rule about starting at 0:00 still holds for the
+      // section, and the length is the section's, not the video's.
+      Boolean
+    ),
+    `summary covers only this section.`
+  ].join("\n")
+}
+
+const normalizeTitle = (title: string) =>
+  title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+
+// Joins per-section chapters into one list on the whole video's timeline.
+//
+// The model is told to time from the start of its section, but if it returns
+// whole-video timestamps instead (a timestamp past the section's own length,
+// that is still inside the section's real span), they're used as they are
+// rather than shifted a second time. Chapters are clamped into their
+// section, sorted, and de-duplicated: two at the same second keep the first,
+// and a section opening with the same chapter title its predecessor ended on
+// is the same chapter continuing across the cut, not a new one.
+export const mergeChunkChapters = (
+  sections: { chapters: GeminiChapter[]; chunk: VideoChunk }[]
+): GeminiChapter[] => {
+  const merged: { seconds: number; title: string }[] = []
+
+  for (const { chapters, chunk } of sections) {
+    const length = chunk.endSeconds - chunk.startSeconds
+    const absolute: { seconds: number; title: string }[] = []
+
+    for (const chapter of chapters) {
+      const reported = parseTimestampToSeconds(chapter.start)
+
+      if (reported === null || !chapter.title.trim()) {
+        continue
+      }
+
+      const alreadyWholeVideo =
+        chunk.startSeconds > 0 &&
+        reported > length + 30 &&
+        reported >= chunk.startSeconds &&
+        reported <= chunk.endSeconds + 30
+      const seconds = alreadyWholeVideo
+        ? reported
+        : chunk.startSeconds + reported
+
+      absolute.push({
+        seconds: Math.min(
+          chunk.endSeconds,
+          Math.max(chunk.startSeconds, seconds)
+        ),
+        title: chapter.title.trim()
+      })
+    }
+
+    absolute.sort((a, b) => a.seconds - b.seconds)
+
+    absolute.forEach((entry, index) => {
+      const previous = merged[merged.length - 1]
+
+      if (previous && previous.seconds === entry.seconds) {
+        return
+      }
+
+      if (
+        index === 0 &&
+        previous &&
+        normalizeTitle(previous.title) === normalizeTitle(entry.title)
+      ) {
+        return
+      }
+
+      merged.push(entry)
+    })
+  }
+
+  return merged.map(({ seconds, title }) => ({
+    start: formatTimestamp(seconds),
+    title
+  }))
 }

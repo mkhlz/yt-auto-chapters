@@ -10,13 +10,16 @@ import {
   normalizeTimestamp,
   parseTimestampToSeconds,
   SAFE_MAX_VIDEO_SECONDS,
+  SETTINGS_KEY,
   VIDEO_CHAPTERS_KEY,
+  withSettingDefaults,
   type ButtonPosition,
   type ChapterMetadata,
   type GeminiChapter,
   type GenerateChaptersMessage,
   type GenerateChaptersResponse,
   type InFlightRequests,
+  type Settings,
   type StoredGeminiChapterResults
 } from "~chapters"
 
@@ -2057,23 +2060,34 @@ const requestChapters = async (force: boolean) => {
 
   const durationSeconds = getVideoDurationSeconds()
 
-  // Google's own docs put the ceiling for a normal request at about 3 hours
-  // of video; past that, coverage of the back half gets less reliable rather
-  // than the request failing outright, so this asks first rather than either
-  // blocking it or leaving a weak result unexplained. Skipped on Regenerate:
-  // that already has its own confirmation, and by then the length is no
-  // surprise.
+  // Google's own docs put the ceiling for one request at about 3 hours of
+  // video. With an API key, a longer video is processed in sections instead,
+  // which works properly, so there's nothing to warn about. Without one, the
+  // free web method can only hand Gemini the whole video, and past that
+  // length the back half gets thin or missing, so this asks first rather
+  // than blocking it or leaving a weak result unexplained. Skipped on
+  // Regenerate: that already has its own confirmation.
   if (
     !force &&
     durationSeconds !== null &&
-    durationSeconds > SAFE_MAX_VIDEO_SECONDS &&
-    !window.confirm(
-      "This video is over 3 hours long. Gemini can lose track of the back " +
-        "half of very long videos, so chapters near the end may be thin or " +
-        "missing. Generate chapters anyway?"
-    )
+    durationSeconds > SAFE_MAX_VIDEO_SECONDS
   ) {
-    return
+    const storedSettings =
+      await getLocalStorageValue<Partial<Settings>>(SETTINGS_KEY)
+    const hasApiKey = Boolean(withSettingDefaults(storedSettings).apiKey)
+
+    if (
+      !hasApiKey &&
+      !window.confirm(
+        "This video is over 3 hours long. Without a Gemini API key it goes " +
+          "to Gemini in one piece, and Gemini can lose track of the back " +
+          "half of very long videos, so chapters near the end may be thin " +
+          "or missing. Add an API key in the extension's settings and long " +
+          "videos are processed in sections instead. Generate chapters anyway?"
+      )
+    ) {
+      return
+    }
   }
 
   const title =
