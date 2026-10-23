@@ -11,6 +11,7 @@ import {
   buildChunkPrompt,
   buildWebPrompt,
   CHAPTER_RESPONSE_SCHEMA,
+  chooseMethods,
   computeProcessingTimeoutMs,
   describeChapterResult,
   GEMINI_APP_URL,
@@ -658,21 +659,8 @@ const generate = async (
   }
 
   const settings = await getSettings()
-  // Past what one request can take in, only the API method can handle the
-  // video properly, by processing it in time-range sections. The web method
-  // is given just the video's link and has no way to ask for a range, so a
-  // long video goes to the API first when there's a key, whatever the
-  // configured main method is, and falls back to the web method only if the
-  // API fails.
-  const isLong =
-    payload.durationSeconds !== null &&
-    payload.durationSeconds > SAFE_MAX_VIDEO_SECONDS
-  const primary: ChapterSource =
-    isLong && settings.apiKey ? "api" : settings.primary
-  const other: ChapterSource = primary === "api" ? "web" : "api"
-  const methods: ChapterSource[] = settings.fallback
-    ? [primary, other]
-    : [primary]
+  const methods = chooseMethods(settings, payload.durationSeconds)
+  const primary = methods[0]
   const errors: string[] = []
   const stopKeepAlive = keepAlive()
 

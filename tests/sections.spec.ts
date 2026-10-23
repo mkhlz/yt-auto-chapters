@@ -115,6 +115,9 @@ test.beforeEach(() => {
   downloads.length = 0
   storage[SETTINGS_KEY] = {
     apiKey: "test-key",
+    // These tests exercise the API path directly; the option that keeps the
+    // key for long videos has its own tests below.
+    apiOnlyForLong: false,
     fallback: false,
     model: "gemini-2.5-flash",
     primary: "api"
@@ -285,4 +288,35 @@ test("a finished generation writes the backup file, overwriting the previous one
   expect(JSON.parse(body).results.BACKUPVIDE1.chapters[0].title).toBe(
     "Backed up"
   )
+})
+
+test("with the key kept for long videos, a long video is still sectioned through the API", async () => {
+  ;(storage[SETTINGS_KEY] as any).apiOnlyForLong = true
+  ;(storage[SETTINGS_KEY] as any).primary = "web"
+  answer = sectionAnswer
+
+  const response = await generate(base("ONLYLONG001", 4 * 3600))
+
+  expect(response.ok).toBe(true)
+  expect(fetchCalls.length).toBeGreaterThan(0)
+  expect((storage[VIDEO_CHAPTERS_KEY] as any).ONLYLONG001.metadata.chunks).toBe(
+    3
+  )
+})
+
+test("with the key kept for long videos, a short video never calls the API", async () => {
+  ;(storage[SETTINGS_KEY] as any).apiOnlyForLong = true
+  ;(storage[SETTINGS_KEY] as any).primary = "api"
+  answer = () => {
+    throw new Error("the API must not be called for a short video")
+  }
+
+  // Routed to the free website, which this stub never answers; what matters
+  // is that no request reached the API while it waited.
+  const pending = generate(base("ONLYLONG002", 1800))
+
+  await new Promise((resolve) => setTimeout(resolve, 300))
+
+  expect(fetchCalls).toHaveLength(0)
+  void pending
 })

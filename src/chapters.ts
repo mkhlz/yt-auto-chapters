@@ -167,6 +167,12 @@ export type Settings = {
   // a file in Downloads (ARCHIVE_FILE), so it survives removing the extension
   // or clearing the browser's data, both of which wipe extension storage.
   autoBackup: boolean
+  // Spend the API key only on videos too long for one free request (see
+  // SAFE_MAX_VIDEO_SECONDS), which is the one case the free method can't do
+  // properly. Every shorter video uses the free Gemini website, whatever the
+  // main method says and even when the website fails, so a paid key can
+  // never be charged for something that didn't need it.
+  apiOnlyForLong: boolean
   // Try the other method when the primary one fails.
   fallback: boolean
   // Close the Gemini tab after its answer is read. The chat stays in the
@@ -178,6 +184,7 @@ export type Settings = {
 
 export const DEFAULT_SETTINGS: Settings = {
   apiKey: "",
+  apiOnlyForLong: true,
   autoBackup: true,
   closeWebTab: true,
   fallback: true,
@@ -635,4 +642,34 @@ export const mergeChunkChapters = (
     start: formatTimestamp(seconds),
     title
   }))
+}
+
+// Which methods to try for a video, in order. Pure so every combination of
+// settings and length can be tested without a browser.
+export const chooseMethods = (
+  settings: Settings,
+  durationSeconds: number | null
+): ChapterSource[] => {
+  const isLong =
+    durationSeconds !== null && durationSeconds > SAFE_MAX_VIDEO_SECONDS
+  const useKey = isLong && Boolean(settings.apiKey)
+
+  // The key is for long videos and nothing else: no main method, no
+  // fallback after the free method fails, nothing reaches it for a video
+  // that fits in one free request.
+  if (settings.apiOnlyForLong) {
+    if (!useKey) {
+      return ["web"]
+    }
+
+    return settings.fallback ? ["api", "web"] : ["api"]
+  }
+
+  // Otherwise a long video still goes to the API first when there's a key,
+  // because only the API can be given a time range, with the configured main
+  // method for everything else.
+  const primary: ChapterSource = useKey ? "api" : settings.primary
+  const other: ChapterSource = primary === "api" ? "web" : "api"
+
+  return settings.fallback ? [primary, other] : [primary]
 }

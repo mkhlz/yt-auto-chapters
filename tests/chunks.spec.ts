@@ -2,10 +2,13 @@ import { expect, test } from "@playwright/test"
 
 import {
   buildChunkPrompt,
+  chooseMethods,
   CHUNK_SECONDS,
+  DEFAULT_SETTINGS,
   mergeChunkChapters,
   planChunks,
-  SAFE_MAX_VIDEO_SECONDS
+  SAFE_MAX_VIDEO_SECONDS,
+  type Settings
 } from "../src/chapters"
 
 // Videos too long for one request are processed as sections of the video and
@@ -149,4 +152,69 @@ test("chapters are kept inside their section and out of order input is sorted", 
   ])
 
   expect(merged.map((c) => c.title)).toEqual(["First", "Second"])
+})
+
+// Which methods run for a video, so a paid key can't be spent on a video that
+// the free method handles fine.
+const withSettings = (overrides: Partial<Settings>): Settings => ({
+  ...DEFAULT_SETTINGS,
+  apiKey: "paid-key",
+  ...overrides
+})
+const SHORT = hours(1)
+const LONG = hours(4)
+
+test("keeping the key for long videos is on by default", () => {
+  expect(DEFAULT_SETTINGS.apiOnlyForLong).toBe(true)
+})
+
+test("with the key kept for long videos, a short video never reaches it", () => {
+  // Whatever the main method says, and whether or not fallback is on.
+  for (const primary of ["web", "api"] as const) {
+    for (const fallback of [true, false]) {
+      expect(chooseMethods(withSettings({ fallback, primary }), SHORT)).toEqual(
+        ["web"]
+      )
+    }
+  }
+
+  // An unknown length is treated as short, not as a reason to spend the key.
+  expect(chooseMethods(withSettings({}), null)).toEqual(["web"])
+  expect(chooseMethods(withSettings({}), SAFE_MAX_VIDEO_SECONDS)).toEqual([
+    "web"
+  ])
+})
+
+test("with the key kept for long videos, a long video uses it, with the free website as backup", () => {
+  expect(chooseMethods(withSettings({ fallback: true }), LONG)).toEqual([
+    "api",
+    "web"
+  ])
+  expect(chooseMethods(withSettings({ fallback: false }), LONG)).toEqual([
+    "api"
+  ])
+})
+
+test("with no key, a long video goes to the free website", () => {
+  expect(chooseMethods(withSettings({ apiKey: "" }), LONG)).toEqual(["web"])
+})
+
+test("with the option off, the old behavior: main method, fallback, and the key first for long videos", () => {
+  const off = { apiOnlyForLong: false }
+
+  expect(
+    chooseMethods(withSettings({ ...off, primary: "web" }), SHORT)
+  ).toEqual(["web", "api"])
+  expect(
+    chooseMethods(withSettings({ ...off, primary: "api" }), SHORT)
+  ).toEqual(["api", "web"])
+  expect(
+    chooseMethods(
+      withSettings({ ...off, fallback: false, primary: "web" }),
+      SHORT
+    )
+  ).toEqual(["web"])
+  expect(chooseMethods(withSettings({ ...off, primary: "web" }), LONG)).toEqual(
+    ["api", "web"]
+  )
 })

@@ -212,8 +212,33 @@ export const SettingsForm = ({
         </p>
       </div>
 
-      <fieldset className="plasmo-grid plasmo-gap-2">
-        <legend className={label}>Main method</legend>
+      <label className="plasmo-flex plasmo-items-start plasmo-gap-2 plasmo-rounded-lg plasmo-border plasmo-border-[#e5e5e5] plasmo-p-3 plasmo-text-sm">
+        <input
+          type="checkbox"
+          className="plasmo-mt-1"
+          checked={settings.apiOnlyForLong}
+          onChange={(event) => update("apiOnlyForLong", event.target.checked)}
+        />
+        <span>
+          <b>Use my API key only for videos over 3 hours</b>
+          <span className="plasmo-block plasmo-text-xs plasmo-text-[#606060]">
+            Everything shorter uses the free Gemini website, even if it fails,
+            so the key is never charged for a video that didn't need it. Over 3
+            hours, the website can't do the job properly, so the key splits the
+            video into sections instead.
+          </span>
+        </span>
+      </label>
+
+      <fieldset
+        className={`plasmo-grid plasmo-gap-2 ${settings.apiOnlyForLong ? "plasmo-opacity-50" : ""}`}
+        disabled={settings.apiOnlyForLong}>
+        <legend className={label}>
+          Main method
+          {settings.apiOnlyForLong
+            ? " (not used while the option above is on)"
+            : ""}
+        </legend>
         <label className="plasmo-flex plasmo-gap-2 plasmo-text-sm">
           <input
             type="radio"
@@ -252,7 +277,9 @@ export const SettingsForm = ({
           checked={settings.fallback}
           onChange={(event) => update("fallback", event.target.checked)}
         />
-        If it fails, try the other method
+        {settings.apiOnlyForLong
+          ? "If the key fails on a long video, try the free website"
+          : "If it fails, try the other method"}
       </label>
 
       <label className="plasmo-flex plasmo-items-center plasmo-gap-2 plasmo-text-sm">
@@ -266,10 +293,21 @@ export const SettingsForm = ({
 
       <div className="plasmo-rounded-lg plasmo-border plasmo-border-[#e5e5e5] plasmo-p-3">
         <p className="plasmo-text-xs plasmo-text-[#606060]">
-          The key and model below are only used for <b>Gemini API</b> mode (as
-          main method or as fallback). The free web mode uses whatever model
-          your Gemini account has selected at gemini.google.com; there is
-          nothing to configure for it here.
+          {settings.apiOnlyForLong ? (
+            <>
+              The key and model below are used only for videos over 3 hours,
+              which are split into sections. Nothing shorter ever reaches the
+              key. The free website uses whatever model your Gemini account has
+              selected at gemini.google.com.
+            </>
+          ) : (
+            <>
+              The key and model below are only used for <b>Gemini API</b> mode
+              (as main method or as fallback, and for any video over 3 hours).
+              The free web mode uses whatever model your Gemini account has
+              selected at gemini.google.com.
+            </>
+          )}
         </p>
       </div>
 

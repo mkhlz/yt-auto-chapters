@@ -15,8 +15,8 @@ as a fallback.
 
 Started as a fork of [Auto Chapters for
 YouTube](https://github.com/MohammadRRamis/summarize-youtube-videos) (MIT).
-That extension's DOM work — mounting into YouTube's player, drawing chapter
-segments on the seek bar, the panel under the video — is the base this
+That extension's DOM work - mounting into YouTube's player, drawing chapter
+segments on the seek bar, the panel under the video - is the base this
 project builds on, and its "drive the Gemini web app in a tab" idea survives
 as one of the two generation methods here. Everything else grew out of
 running the original for a day and hitting its rough edges one at a time:
@@ -32,12 +32,12 @@ bad day.
     (not a tab you'll see or a window that steals focus), asks Gemini to
     watch the video, and reads back its answer. The chat lands in your
     normal Gemini history, so it doubles as an archive of every video you've
-    run this on. The window always closes itself once it's done — on
+    run this on. The window always closes itself once it's done - on
     success, and on a failure that's fully explained by its own error
     message (Gemini refusing or erroring). It only stays open, un-minimized
     and focused, for a failure you could actually do something about by
     looking at the page yourself (a sign-in wall, a layout it doesn't
-    recognize) — see "The Gemini window not closing" below for why this
+    recognize) - see "The Gemini window not closing" below for why this
     needed fixing at all, and why a minimized window is close to the
     practical floor for how unobtrusive this can be made.
   - **Gemini API (your key).** Calls `generativelanguage.googleapis.com`
@@ -50,7 +50,7 @@ bad day.
     entered a key, and your key's actual available models after you test it.
 - **A hover label that survives sitting still.** Point at a spot on the seek
   bar and the chapter name shows up above YouTube's preview (clear of the thumbnail, the
-  "Pull up for precise seeking" hint and the timestamp) — and stays
+  "Pull up for precise seeking" hint and the timestamp) - and stays
   there whether or not the mouse ever moves again, which took genuinely more
   effort than it should have (see below).
 - **A sidebar**, opened from a labeled "Chapters" button floating in the
@@ -61,7 +61,7 @@ bad day.
   sidebar follows it. Click outside the sidebar to close it. Works in
   fullscreen, unlike the panel under the video.
 - **A panel under the video too**, toggled by the same button that starts
-  generation — it reads "Generate Chapters" until there's something to show,
+  generation - it reads "Generate Chapters" until there's something to show,
   then becomes "Show chapters" / "Hide chapters".
 - **Regenerate**, in the sidebar, for when the first pass produced weak or
   wrong chapters.
@@ -87,19 +87,19 @@ the reason why is instructive.
 The upstream extension wrote the chapter name straight into one of YouTube's
 own tooltip elements. YouTube clears that element's text a moment after the
 mouse stops moving (as part of its own preview-tooltip lifecycle), which
-wiped out the borrowed name right along with it — so the label only ever
+wiped out the borrowed name right along with it - so the label only ever
 looked like it worked while the mouse was actively moving.
 
 **First fix:** stop touching YouTube's tooltip; draw the name in our own
 element, positioned from wherever YouTube's preview tooltip currently is.
 This didn't work either, for a subtler reason: the position was still
-*derived from* whether that tooltip was currently visible, and YouTube hides
+_derived from_ whether that tooltip was currently visible, and YouTube hides
 its own tooltip on the same "mouse went idle" schedule. Same bug, one layer
 down.
 
 **Second fix, the actual one:** it turned out the extension's own remount
 logic was the real culprit. The chapter UI re-scans and rebuilds itself on
-*any* nearby DOM mutation — and YouTube's tooltip mutates constantly while
+_any_ nearby DOM mutation - and YouTube's tooltip mutates constantly while
 you hover the seek bar. Every rebuild unconditionally tore down and
 recreated the hover event listeners, and that teardown cleared the hover
 state as a side effect. While the mouse kept moving, a fresh `mousemove`
@@ -126,11 +126,11 @@ edge, middle and right edge of the bar, against every element in the stack.
 ## The button getting stuck on "Generating chapters..."
 
 The actual cause, once tracked down: Gemini can answer with a plain-text
-refusal or error instead of chapters — "I seem to be encountering an error.
+refusal or error instead of chapters - "I seem to be encountering an error.
 Can I try something else for you?" is a real one it gives, on an otherwise
 completely ordinary short video. That text never matches the JSON parser
 looking for chapters, and the Gemini-tab content script (`src/contents/
-gemini.ts`) had no other way to notice Gemini was actually done responding —
+gemini.ts`) had no other way to notice Gemini was actually done responding -
 it just kept quietly waiting for JSON that was never going to arrive, until
 the background worker's own multi-minute timeout eventually gave up. That
 timeout is accurate, but for something that plainly already finished, "wait
@@ -159,23 +159,23 @@ aren't specific to Gemini refusing:
 
 - A backstop on the content script's own side, in case the background
   service worker is killed mid-request without ever calling back (a real
-  MV3 failure mode — a service worker can be terminated while a long await
+  MV3 failure mode - a service worker can be terminated while a long await
   is pending, and the message port doesn't always report that cleanly). The
   button no longer waits on a promise that might never resolve at all.
 - A periodic check for a button stuck on "Generating chapters..." with
-  nothing left to react to it — no new page activity, no storage change —
+  nothing left to react to it - no new page activity, no storage change -
   so a truly stale in-flight state still gets re-evaluated instead of
   sitting there until something else happens to touch the page.
 
 ## The Gemini window not closing
 
 Related to the bug above, and exposed by fixing it: the window is supposed
-to close itself once it's done, but the code that decided that had a bug —
-on *any* failure, it unconditionally un-minimized and focused the window
+to close itself once it's done, but the code that decided that had a bug -
+on _any_ failure, it unconditionally un-minimized and focused the window
 "so the user can see what went wrong," with no way to tell that from a
 success. Before the quiescence fix, most runs either succeeded or ran out
 the multi-minute timeout, so this rarely got exercised. After it, Gemini
-refusing or erroring is caught and reported in seconds instead of minutes —
+refusing or erroring is caught and reported in seconds instead of minutes -
 which means this code path, and the bug in it, started running far more
 often, and a window meant only for genuinely actionable failures (not
 signed in, a layout it doesn't recognize) started popping back open for
@@ -184,27 +184,28 @@ every ordinary refusal too, whether or not you were watching for it.
 Fixed by making the decision explicit instead of blanket: a structured
 result now says outright whether the window is worth keeping open (only
 "not signed in" and "couldn't find the page's own composer/send button" set
-this — a failure the user could actually act on by looking at the page),
-and everything else — success, or Gemini answering but not usefully —
+this - a failure the user could actually act on by looking at the page),
+and everything else - success, or Gemini answering but not usefully -
 closes it the same way a normal run would.
 
 **On making it stealthier still:** the honest answer is that a minimized
 window is close to the practical floor for what a normal browser extension
-can do here. The API that would truly do better — `chrome.offscreen`, which
-creates a document with no window or tab representation in the OS at all —
+can do here. The API that would truly do better - `chrome.offscreen`, which
+creates a document with no window or tab representation in the OS at all -
 is restricted to a static HTML file bundled with the extension itself; its
 own docs are explicit that the url can't point at an arbitrary external
 site like gemini.google.com. There's no supported way to run a real,
 JS-executing page for a third-party website with zero OS-level footprint.
-The alternative that *would* have no window at all — talking to whatever
+The alternative that _would_ have no window at all - talking to whatever
 private, undocumented API the Gemini web app itself calls, instead of
-driving its actual UI — was considered and rejected: that's automating
+driving its actual UI - was considered and rejected: that's automating
 around the interface rather than automating it, almost certainly against
 Gemini's terms, fragile in a way a UI change wouldn't be (an API contract
 changing silently, with no error page to notice), and a plausible way to
 get the account it runs under flagged. If the minimized window ever becomes
 the real blocker, the honest next step is the **Gemini API** method instead
-— no window at all, at the cost of needing your own key.
+
+- no window at all, at the cost of needing your own key.
 
 ## Improving the sidebar button
 
@@ -213,17 +214,17 @@ The sidebar's own toggle button has moved three times.
 It started inside `.ytp-right-controls`, the player's own control row, where
 it got shoved around by SponsorBlock's buttons (see "Known interactions
 with other extensions" below). Fixed by giving it a fixed spot floating
-directly on the player instead of sharing that row with anyone — which
+directly on the player instead of sharing that row with anyone - which
 solved the displacement problem but created a new one: it now had to stay
 visible against whatever the video itself happened to be showing. A dark,
-mostly-still scene made a dark 65%-opacity circle nearly disappear —
+mostly-still scene made a dark 65%-opacity circle nearly disappear -
 found by testing against an actual reported video, not just reasoning
 about the CSS. A light ring and a drop shadow around it fixed that specific
 case, verified by live-patching the button's style on the real page and
 zooming in before and after.
 
-That looked like the wrong battle to keep fighting — a floating button was
-always going to need to work against arbitrary video content — so it moved
+That looked like the wrong battle to keep fighting - a floating button was
+always going to need to work against arbitrary video content - so it moved
 again, into the actions row under the video, next to Generate Chapters when
 that button exists: rendered against YouTube's own UI chrome instead of the
 video, contrast was never a question there.
@@ -231,11 +232,11 @@ video, contrast was never a question there.
 That traded one problem for another it should have been obvious mattered
 more: that row needs scrolling to reach on plenty of screens, especially
 with a larger player, and an icon with no label gave no hint what it even
-did — reported back directly as "I don't see the button" and "add text
+did - reported back directly as "I don't see the button" and "add text
 explaining what it does." Settled by moving it back to floating on the
 player (keeping the ring-and-shadow contrast fix from the first move) and
 adding a "Chapters" text label next to the icon. Visible with the video
-itself, no scrolling, and self-explanatory — the actions row's genuine
+itself, no scrolling, and self-explanatory - the actions row's genuine
 advantage (never fighting video content for contrast) turned out to matter
 less than just being where the video already is.
 
@@ -258,7 +259,7 @@ trigger a second one. It doesn't: `generate()` in `src/background.ts` checks
 `chrome.storage.local` for that video's `videoId` before doing anything else,
 and returns the cached result immediately if one exists. The content script
 never even shows a "Generate Chapters" button for a video that already has a
-cached result — it shows "Show chapters" instead, which just toggles the
+cached result - it shows "Show chapters" instead, which just toggles the
 panel, no network involved. The only way to spend a request on a video
 that's already been done is the sidebar's explicit **Regenerate** button.
 
@@ -266,7 +267,7 @@ that's already been done is the sidebar's explicit **Regenerate** button.
 the standard place for a browser extension to keep its own persistent data:
 
 - It's written to disk, not memory, so it survives closing the browser,
-  restarting the computer, or coming back ten days later — there's no
+  restarting the computer, or coming back ten days later - there's no
   expiry.
 - It's private to this extension. No web page, and no other extension, can
   read or write it.
@@ -281,24 +282,24 @@ the standard place for a browser extension to keep its own persistent data:
 so a cached result from weeks ago can be told apart from what generating it
 today would actually produce:
 
-- `method` — `"api"` or `"web"`, whichever one actually produced this result
+- `method` - `"api"` or `"web"`, whichever one actually produced this result
   (which can differ from your current primary setting, if fallback kicked
   in that time).
-- `model` — the exact model id, for API-method results (the web method's
+- `model` - the exact model id, for API-method results (the web method's
   effective model isn't something the page exposes).
-- `usedFallback` — true if the configured primary failed for this request
+- `usedFallback` - true if the configured primary failed for this request
   and the other method produced it instead.
-- `generatedAt` — when, as a real timestamp (`capturedAt` is kept too, for
+- `generatedAt` - when, as a real timestamp (`capturedAt` is kept too, for
   older code paths, and is the same value).
-- `promptVersion` — a number bumped every time the prompt materially
+- `promptVersion` - a number bumped every time the prompt materially
   changes (a new rule, the English-only change, a different response
   shape), so old chapters can be recognized as coming from an older prompt
   without needing to remember dates.
-- `extensionVersion` — this build's version, useful if a quality issue turns
+- `extensionVersion` - this build's version, useful if a quality issue turns
   out to be version-specific.
-- `videoTitle` and `videoDurationSeconds` — captured at generation time.
+- `videoTitle` and `videoDurationSeconds` - captured at generation time.
 
-Results from before this existed just don't have a `metadata` field — every
+Results from before this existed just don't have a `metadata` field - every
 reader treats it as optional and falls back to the plain label that used to
 be the only thing stored (`source`, still kept for that reason). Hovering
 the sidebar's title shows this as a readable line (method, model, when).
@@ -351,7 +352,7 @@ Most videos comfortably fit within what one request can process. The one
 real limit worth knowing about, straight from Google's own video-
 understanding docs: **models with a 1M-token context window can process
 video up to about 3 hours long**, at the default resolution setting (which
-for video is already the setting that maximizes this — there's no extra
+for video is already the setting that maximizes this - there's no extra
 configuration needed to reach it). Past that, the model doesn't error out,
 but it can lose track of the back half of the video, so chapters near the
 end get thin or unreliable rather than the request failing outright.
@@ -373,11 +374,20 @@ What this extension does about it:
   a bad key or an exhausted quota, which a retry can't fix), and one short
   text-only request combines the section summaries into one. The result is
   stored with how many sections it took.
-- **It's chosen automatically.** Past 3 hours with a key set, the API method
-  runs first even if the free web method is your main one, because the web
-  method is given only the video's link and has no way to ask for a time
-  range. It falls back to the web method only if the API fails and fallback
-  is on. No dialog, since there's nothing to warn about.
+- **The key is for long videos and nothing else, by default.** The setting
+  "Use my API key only for videos over 3 hours" is on out of the box. With it
+  on, every video that fits in one request uses the free Gemini website,
+  whatever the main method says and even when the website fails, so a paid
+  key can't be charged for something the free method handles. Over 3 hours
+  with a key set, the API method runs first (sectioned), with the free
+  website as the backup if it fails and fallback is on. Turn the setting off
+  and the old behavior returns: your chosen main method, with the other as
+  fallback, and a long video still goes to the API first because only the
+  API can be given a time range. The routing is one pure function
+  (`chooseMethods` in `src/chapters.ts`) with a test for every combination of
+  settings and length. Nothing else spends the key either: the model-list
+  check is free, and the summary-combining request only happens inside a
+  sectioned run.
 - **Without a key, it asks first.** The free web method hands Gemini the
   whole video, and past 3 hours the back half gets thin or missing, so
   clicking Generate Chapters on a video that long shows a confirmation that
@@ -414,7 +424,7 @@ pasted video link is what you get there.
   sidebar still mounts, reading the creator's own chapters straight out of
   YouTube's page instead of asking Gemini anything. Seek bar segments are
   drawn only when YouTube's own seek bar isn't already divided into
-  chapters — on videos where the chapters exist only in YouTube's panel, it
+  chapters - on videos where the chapters exist only in YouTube's panel, it
   isn't, and nothing would show on the bar otherwise. This is all checked fresh every time the page
   changes, not cached, so it stays correct if a creator adds chapters to a
   video you'd already generated chapters for.
@@ -430,13 +440,13 @@ pasted video link is what you get there.
   itself, so there's no way for the two to collide on that front regardless.
 - **Other "generate chapters with AI" extensions** (the original Auto
   Chapters for YouTube, or similar ones like "YouTube AI Chapters"). These
-  are not meant to run at the same time as this one, or as each other — they
+  are not meant to run at the same time as this one, or as each other - they
   all mount similar-looking UI into the same player areas and can stomp on
   one another's DOM. Keep exactly one enabled.
 - **Anything else that mounts into YouTube's native chapter container**
   (`.ytp-chapters-container`). This extension hides YouTube's own default
   segment there while showing generated chapters, and used to do that by
-  hiding *every* element in that container it didn't recognize — which would
+  hiding _every_ element in that container it didn't recognize - which would
   have silently hidden anything another extension put there too. It now only
   ever hides YouTube's own native segment markup specifically, leaving
   anything else alone.
@@ -458,7 +468,7 @@ Then in your browser (Chrome, Brave, Edge, or any other Chromium browser):
 1. Open the extensions page (`chrome://extensions` works in all of them;
    Brave's own `brave://extensions` is the same page).
 2. **If another "generate chapters with AI" extension is installed, disable
-   it first** — see Known interactions above.
+   it first** - see Known interactions above.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and select `build/chrome-mv3-prod`.
 5. Open the extension's popup or options page to choose a method:
