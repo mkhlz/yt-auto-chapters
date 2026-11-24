@@ -98,6 +98,9 @@ export type ChapterSource = "api" | "web"
 export type ChapterMetadata = {
   // The extension's own version (manifest "version"), e.g. "0.1.0".
   extensionVersion: string
+  // True when generated from a user-supplied .srt/.vtt transcript instead of
+  // having Gemini watch the video directly.
+  fromSubtitles?: boolean
   generatedAt: number
   // "api" or "web", whichever actually produced this result.
   method: ChapterSource
@@ -145,6 +148,10 @@ export const describeChapterResult = (
       ? `Gemini API${metadata.model ? ` (${metadata.model})` : ""}`
       : "Gemini web"
   ]
+
+  if (metadata.fromSubtitles) {
+    parts.push("from subtitles")
+  }
 
   if (metadata.usedFallback) {
     parts.push("fallback")
@@ -238,6 +245,8 @@ export type GenerateChaptersMessage = {
     durationSeconds: number | null
     // Ignore a stored result and ask again.
     force: boolean
+    // Optional compacted transcript parsed from a user-supplied .srt/.vtt file.
+    subtitleTranscript?: string
     title: string
     videoId: string
     videoUrl: string
@@ -331,6 +340,37 @@ export const buildWebPrompt = (options: {
     // as one.
     "Answer with a single JSON code block and nothing else. The JSON object has the keys requestId (string), summary (string) and chapters (array of objects with start and title strings).",
     `Set requestId to ${options.requestId}`
+  ].join("\n")
+
+// Prompt for generating chapters from a user-supplied .srt/.vtt transcript
+// via the API (text-only, structured JSON output).
+export const buildSubtitleChapterPrompt = (options: {
+  durationSeconds: number | null
+  title: string
+  transcript: string
+}) =>
+  [
+    "Create navigation chapters for this YouTube video from its timestamped subtitle transcript below, like the chapters a careful creator would add to the description.",
+    ...chapterRules(options),
+    "Transcript:",
+    options.transcript
+  ].join("\n")
+
+// Same subtitle prompt for the Gemini web app (free, text-only, no YouTube
+// captions needed).
+export const buildSubtitleWebPrompt = (options: {
+  durationSeconds: number | null
+  requestId: string
+  title: string
+  transcript: string
+}) =>
+  [
+    "Create navigation chapters for this YouTube video from its timestamped subtitle transcript below, like the chapters a careful creator would add to the description.",
+    ...chapterRules(options),
+    "Answer with a single JSON code block and nothing else. The JSON object has the keys requestId (string), summary (string) and chapters (array of objects with start and title strings).",
+    `Set requestId to ${options.requestId}`,
+    "Transcript:",
+    options.transcript
   ].join("\n")
 
 // Finds a ```json block (or bare object) carrying our requestId in text

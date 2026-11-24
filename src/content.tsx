@@ -22,6 +22,7 @@ import {
   type Settings,
   type StoredGeminiChapterResults
 } from "~chapters"
+import { compactTranscript, parseSubtitles } from "~subtitles"
 
 export const config: PlasmoCSConfig = {
   matches: ["https://www.youtube.com/*"]
@@ -32,6 +33,8 @@ const OVERLAY_ID = "yac-overlay"
 const OVERLAY_BUTTON_ID = "yac-overlay-button"
 const SUMMARY_BUTTON_HOST_ID = "plasmo-summarize-youtube-host"
 const SUMMARY_BUTTON_ID = "plasmo-summarize-youtube-button"
+const SUBTITLE_BUTTON_ID = "plasmo-summarize-youtube-subtitle-button"
+const SUBTITLE_INPUT_ID = "plasmo-summarize-youtube-subtitle-input"
 const CHAPTER_PANEL_HOST_ID = "plasmo-summarize-youtube-chapters-host"
 const CHAPTER_PANEL_ID = "plasmo-summarize-youtube-engagement-panel"
 const CHAPTER_TOGGLE_HOST_ID = "plasmo-summarize-youtube-chapter-toggle-host"
@@ -61,7 +64,7 @@ let isHoveringProgressBar = false
 // hides its own preview after the mouse sits still for a moment, which is
 // exactly the case this label needs to keep working through.
 let hoverLabelAnchor: {
-  insideTop?: number
+  below?: boolean
   left: number
   maxWidth?: number
   top: number
@@ -103,11 +106,13 @@ const injectButtonStyles = () => {
     #${SUMMARY_BUTTON_HOST_ID} {
       display: inline-flex;
       align-items: center;
+      gap: 6px;
       margin-right: 8px;
       flex: 0 0 auto;
     }
 
-    #${SUMMARY_BUTTON_ID} {
+    #${SUMMARY_BUTTON_ID},
+    #${SUBTITLE_BUTTON_ID} {
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -124,26 +129,42 @@ const injectButtonStyles = () => {
       transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
     }
 
-    html[dark] #${SUMMARY_BUTTON_ID} {
+    #${SUBTITLE_BUTTON_ID} {
+      padding: 0 12px;
+      font-size: 13px;
+    }
+
+    #${SUBTITLE_BUTTON_ID}[hidden],
+    #${SUBTITLE_INPUT_ID} {
+      display: none;
+    }
+
+    html[dark] #${SUMMARY_BUTTON_ID},
+    html[dark] #${SUBTITLE_BUTTON_ID} {
       background: #272727;
       color: #f1f1f1;
     }
 
-    #${SUMMARY_BUTTON_ID}:hover:not(:disabled) {
+    #${SUMMARY_BUTTON_ID}:hover:not(:disabled),
+    #${SUBTITLE_BUTTON_ID}:hover:not(:disabled) {
       background: #e5e5e5;
     }
 
-    html[dark] #${SUMMARY_BUTTON_ID}:hover:not(:disabled) {
+    html[dark] #${SUMMARY_BUTTON_ID}:hover:not(:disabled),
+    html[dark] #${SUBTITLE_BUTTON_ID}:hover:not(:disabled) {
       background: #3f3f3f;
     }
 
-    #${SUMMARY_BUTTON_ID}:focus-visible {
+    #${SUMMARY_BUTTON_ID}:focus-visible,
+    #${SUBTITLE_BUTTON_ID}:focus-visible {
       outline: 2px solid rgba(6, 95, 212, 0.38);
       outline-offset: 2px;
     }
 
-    #${SUMMARY_BUTTON_ID}:disabled {
+    #${SUMMARY_BUTTON_ID}:disabled,
+    #${SUBTITLE_BUTTON_ID}:disabled {
       cursor: default;
+      opacity: 0.6;
     }
 
     #${SUMMARY_BUTTON_ID}[data-state="success"] {
@@ -398,32 +419,40 @@ const injectButtonStyles = () => {
       color: #f1f1f1;
     }
 
-    /* Chapter name on the seek bar preview, above YouTube's own preview
-       stack (hint and thumbnail) so it covers none of it. Our own element,
-       positioned from the mouse, so YouTube re-rendering its tooltip cannot
-       wipe it. The z-index clears YouTube's preview tooltip (1003) for the
-       one case where it does have to sit over the thumbnail: a player too
-       short to fit it above. */
+    /* Chapter name on the seek bar preview, directly below the preview
+       thumbnail and above the timestamp underneath. Our own element,
+       positioned from the tooltip/mouse, so YouTube re-rendering its tooltip
+       cannot wipe it. */
     #${HOVER_LABEL_ID} {
       position: absolute;
       z-index: 1010;
       max-width: 320px;
-      padding: 4px 10px;
+      padding: 3px 10px;
       border-radius: 6px;
       background: rgba(15, 15, 15, 0.9);
       color: #fff;
-      font: 500 13px/1.3 "Roboto", "Arial", sans-serif;
+      font: 500 12.5px/1.3 "Roboto", "Arial", sans-serif;
       text-align: center;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       pointer-events: none;
-      /* top/left mark this label's bottom-center point. */
+      /* top/left mark this label's bottom-center point by default. */
       transform: translate(-50%, -100%);
     }
 
     #${HOVER_LABEL_ID}[hidden] {
       display: none;
+    }
+
+    /* Lift YouTube's preview thumbnail and "Pull up for precise seeking" hint
+       slightly while our chapter label is shown, opening clean space between
+       the thumbnail and the timestamp underneath without moving the timestamp
+       into the seek bar. Uses standalone translate so any transform YouTube
+       sets stays intact. */
+    .ytp-tooltip[data-yac-lifted="true"] .ytp-tooltip-bg,
+    .ytp-tooltip[data-yac-lifted="true"] .ytp-tooltip-edu {
+      translate: 0 -24px;
     }
 
     /* Overlay chapter sidebar inside the player. */
@@ -691,6 +720,15 @@ const updateSummaryButton = (
   button.dataset.state = state
   button.disabled = disabled
   button.setAttribute("aria-busy", String(state === "busy"))
+
+  const subtitleButton = document.getElementById(
+    SUBTITLE_BUTTON_ID
+  ) as HTMLButtonElement | null
+
+  if (subtitleButton) {
+    subtitleButton.disabled = disabled || state === "busy"
+    subtitleButton.hidden = state === "success"
+  }
 }
 
 const syncSummaryButtonState = async () => {
@@ -1243,6 +1281,16 @@ const findVisiblePreviewTooltip = (player: HTMLElement) => {
   return null
 }
 
+const clearLiftedPreviewTooltips = () => {
+  for (const tooltip of Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '.ytp-tooltip[data-yac-lifted="true"]'
+    )
+  )) {
+    delete tooltip.dataset.yacLifted
+  }
+}
+
 const positionHoverLabel = () => {
   hoverLabelFrame = null
 
@@ -1256,6 +1304,7 @@ const positionHoverLabel = () => {
 
   if (!hoveredChapterTitle) {
     label.hidden = true
+    clearLiftedPreviewTooltips()
 
     return
   }
@@ -1264,39 +1313,52 @@ const positionHoverLabel = () => {
   const tooltip = findVisiblePreviewTooltip(player)
 
   // Refine against YouTube's own preview when it happens to be showing: it
-  // clears the "Pull up for precise seeking" hint and the thumbnail, and in
-  // the pulled-up precise mode its position is not a simple function of the
-  // mouse x. When it isn't showing (idle mouse, or that hint state), fall
-  // back to the last position computed straight from the mouse, rather than
-  // hiding the label.
+  // places the chapter title directly under the preview thumbnail and above
+  // the timestamp underneath, lifting the thumbnail + hint slightly so
+  // nothing overlaps. When the tooltip isn't showing (idle mouse), fall back
+  // to the last computed anchor rather than hiding the label.
   if (tooltip) {
     const tooltipRect = tooltip.getBoundingClientRect()
     const thumbnail = tooltip.querySelector<HTMLElement>(".ytp-tooltip-bg")
-    const thumbnailRect =
-      thumbnail && isVisible(thumbnail)
-        ? thumbnail.getBoundingClientRect()
-        : tooltipRect
-    const hint = tooltip.querySelector<HTMLElement>(".ytp-tooltip-edu")
-    const stackTop =
-      hint && isVisible(hint)
-        ? Math.min(hint.getBoundingClientRect().top, thumbnailRect.top)
-        : thumbnailRect.top
+    const hasThumbnail = Boolean(thumbnail && isVisible(thumbnail))
+    const thumbnailRect = hasThumbnail
+      ? thumbnail!.getBoundingClientRect()
+      : tooltipRect
+    const timestampEl = [
+      tooltip.querySelector<HTMLElement>(
+        ".ytp-tooltip-progress-bar-pill-time-stamp"
+      ),
+      tooltip.querySelector<HTMLElement>(".ytp-tooltip-text"),
+      tooltip.querySelector<HTMLElement>(".ytp-tooltip-text-wrapper")
+    ].find((element) => isVisible(element))
 
-    // Above the whole preview stack (the "Pull up for precise seeking" hint,
-    // when it's showing, and the thumbnail). Measured on a real player, top
-    // to bottom the stack is hint, 5px gap, thumbnail, 14px gap, timestamp,
-    // 19px gap, seek bar. None of those gaps fit a label, and putting it on
-    // the thumbnail covers the preview image, which is the thing being
-    // looked at. The only free space is above the stack.
-    hoverLabelAnchor = {
-      left: thumbnailRect.left + thumbnailRect.width / 2 - playerRect.left,
-      // The label's bottom edge (see its translate(-50%, -100%)).
-      top: stackTop - playerRect.top - 6,
-      // Where it goes only if there's no room above (a short player): the
-      // bottom of the thumbnail. Covers some of the image, but a label
-      // that's cut off by the top of the player is worse.
-      insideTop: thumbnailRect.bottom - playerRect.top - 6,
-      maxWidth: 320
+    if (hasThumbnail && timestampEl) {
+      tooltip.dataset.yacLifted = "true"
+
+      const timestampRect = timestampEl.getBoundingClientRect()
+
+      hoverLabelAnchor = {
+        left: thumbnailRect.left + thumbnailRect.width / 2 - playerRect.left,
+        // Bottom edge sits 5px above the timestamp; the CSS lift moves the
+        // thumbnail + hint up 24px to leave clean breathing room above it.
+        top: timestampRect.top - playerRect.top - 5,
+        maxWidth: 320
+      }
+    } else if (hasThumbnail) {
+      delete tooltip.dataset.yacLifted
+      hoverLabelAnchor = {
+        below: true,
+        left: thumbnailRect.left + thumbnailRect.width / 2 - playerRect.left,
+        top: thumbnailRect.bottom - playerRect.top + 6,
+        maxWidth: 320
+      }
+    } else {
+      delete tooltip.dataset.yacLifted
+      hoverLabelAnchor = {
+        left: tooltipRect.left + tooltipRect.width / 2 - playerRect.left,
+        top: tooltipRect.top - playerRect.top - 6,
+        maxWidth: 320
+      }
     }
   }
 
@@ -1313,6 +1375,9 @@ const positionHoverLabel = () => {
   label.style.maxWidth = hoverLabelAnchor.maxWidth
     ? `${hoverLabelAnchor.maxWidth}px`
     : ""
+  label.style.transform = hoverLabelAnchor.below
+    ? "translate(-50%, 0)"
+    : "translate(-50%, -100%)"
   label.hidden = false
 
   // Needs the label's real size, which only exists once it's shown with its
@@ -1320,16 +1385,15 @@ const positionHoverLabel = () => {
   const labelWidth = label.offsetWidth
   const labelHeight = label.offsetHeight
   const halfWidth = labelWidth / 2
-  const noRoomAbove = hoverLabelAnchor.top - labelHeight < 4
 
   label.style.left = `${Math.min(
     Math.max(hoverLabelAnchor.left, halfWidth + 4),
     Math.max(halfWidth + 4, playerRect.width - halfWidth - 4)
   )}px`
   label.style.top = `${
-    noRoomAbove && hoverLabelAnchor.insideTop !== undefined
-      ? hoverLabelAnchor.insideTop
-      : hoverLabelAnchor.top
+    hoverLabelAnchor.below
+      ? hoverLabelAnchor.top
+      : Math.max(labelHeight + 4, hoverLabelAnchor.top)
   }px`
 
   // Keep following the mouse/tooltip until the hover ends.
@@ -1350,6 +1414,7 @@ const setGeneratedTimelineTooltipTitle = (title: string) => {
     }
 
     hoverLabelAnchor = null
+    clearLiftedPreviewTooltips()
 
     const label = document.getElementById(HOVER_LABEL_ID)
 
@@ -2047,7 +2112,55 @@ const setOverlayVisibility = (isOpen: boolean) => {
   }
 }
 
-const requestChapters = async (force: boolean) => {
+const handleSubtitleFile = async (file: File | undefined) => {
+  if (!file) {
+    return
+  }
+
+  try {
+    const cues = parseSubtitles(await file.text())
+    const transcript = compactTranscript(cues)
+
+    if (!transcript) {
+      updateSummaryButton("No subtitles found in file", "error", false)
+      scheduleButtonReset()
+
+      return
+    }
+
+    await requestChapters(true, transcript)
+  } catch (error) {
+    console.error("[yt-auto-chapters] Could not read subtitle file", error)
+    updateSummaryButton("Could not read subtitle file", "error", false)
+    scheduleButtonReset()
+  }
+}
+
+const openSubtitleFilePicker = () => {
+  const existing = document.getElementById(
+    SUBTITLE_INPUT_ID
+  ) as HTMLInputElement | null
+
+  if (existing) {
+    existing.click()
+
+    return
+  }
+
+  const input = document.createElement("input")
+
+  input.type = "file"
+  input.accept = ".srt,.vtt,text/vtt,application/x-subrip,text/plain"
+  input.addEventListener("change", () => {
+    void handleSubtitleFile(input.files?.[0])
+  })
+  input.click()
+}
+
+const requestChapters = async (
+  force: boolean,
+  subtitleTranscript?: string
+) => {
   const videoUrl = window.location.href
   const videoId = extractYoutubeVideoId(videoUrl)
 
@@ -2066,9 +2179,11 @@ const requestChapters = async (force: boolean) => {
   // free web method can only hand Gemini the whole video, and past that
   // length the back half gets thin or missing, so this asks first rather
   // than blocking it or leaving a weak result unexplained. Skipped on
-  // Regenerate: that already has its own confirmation.
+  // Regenerate (already has its own confirmation) and on subtitle uploads
+  // (plain text doesn't hit the 3-hour video limit).
   if (
     !force &&
+    !subtitleTranscript &&
     durationSeconds !== null &&
     durationSeconds > SAFE_MAX_VIDEO_SECONDS
   ) {
@@ -2098,6 +2213,7 @@ const requestChapters = async (force: boolean) => {
     payload: {
       durationSeconds,
       force,
+      ...(subtitleTranscript ? { subtitleTranscript } : {}),
       title,
       videoId,
       videoUrl: `https://www.youtube.com/watch?v=${videoId}`
@@ -2190,7 +2306,16 @@ const createOverlay = (
   close.addEventListener("click", () => setOverlayVisibility(false))
 
   if (kind === "generated") {
+    const fromSubtitles = document.createElement("button")
     const regenerate = document.createElement("button")
+
+    fromSubtitles.type = "button"
+    fromSubtitles.className = "yac-overlay-action"
+    fromSubtitles.textContent = "From .srt"
+    fromSubtitles.title = "Generate chapters from an .srt or .vtt subtitle file"
+    fromSubtitles.addEventListener("click", () => {
+      openSubtitleFilePicker()
+    })
 
     regenerate.type = "button"
     regenerate.className = "yac-overlay-action"
@@ -2201,7 +2326,7 @@ const createOverlay = (
         void requestChapters(true)
       }
     })
-    header.append(title, regenerate, close)
+    header.append(title, fromSubtitles, regenerate, close)
   } else {
     header.append(title, close)
   }
@@ -2455,6 +2580,7 @@ const removeOverlay = () => {
   document.getElementById(OVERLAY_ID)?.remove()
   removeOverlayToggleButton()
   document.getElementById(HOVER_LABEL_ID)?.remove()
+  clearLiftedPreviewTooltips()
   document.removeEventListener("click", handleOutsideOverlayClick, true)
   overlayOpen = false
 }
@@ -2827,6 +2953,8 @@ const scheduleYoutubeRefresh = () => {
 const createSummaryButtonHost = () => {
   const host = document.createElement("div")
   const button = document.createElement("button")
+  const subtitleButton = document.createElement("button")
+  const subtitleInput = document.createElement("input")
 
   host.id = SUMMARY_BUTTON_HOST_ID
   button.id = SUMMARY_BUTTON_ID
@@ -2846,7 +2974,30 @@ const createSummaryButtonHost = () => {
     void requestChapters(false)
   })
 
-  host.append(button)
+  subtitleButton.id = SUBTITLE_BUTTON_ID
+  subtitleButton.type = "button"
+  subtitleButton.textContent = "From .srt/.vtt"
+  subtitleButton.title =
+    "Generate chapters from a downloaded .srt or .vtt subtitle file"
+  subtitleButton.setAttribute(
+    "aria-label",
+    "Generate chapters from an SRT or VTT subtitle file"
+  )
+  subtitleButton.addEventListener("click", () => {
+    subtitleInput.click()
+  })
+
+  subtitleInput.id = SUBTITLE_INPUT_ID
+  subtitleInput.type = "file"
+  subtitleInput.accept = ".srt,.vtt,text/vtt,application/x-subrip,text/plain"
+  subtitleInput.addEventListener("change", () => {
+    const file = subtitleInput.files?.[0]
+
+    subtitleInput.value = ""
+    void handleSubtitleFile(file)
+  })
+
+  host.append(button, subtitleButton, subtitleInput)
 
   return host
 }

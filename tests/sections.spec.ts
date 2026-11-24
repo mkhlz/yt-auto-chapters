@@ -320,3 +320,35 @@ test("with the key kept for long videos, a short video never calls the API", asy
   expect(fetchCalls).toHaveLength(0)
   void pending
 })
+
+test("a subtitle transcript goes as one text-only request without fileData and records fromSubtitles", async () => {
+  ;(storage[SETTINGS_KEY] as any).apiOnlyForLong = false
+  ;(storage[SETTINGS_KEY] as any).primary = "api"
+  answer = () =>
+    reply(
+      [
+        { start: "0:00", title: "Moving into the house" },
+        { start: "12:30", title: "The stray cat" }
+      ],
+      "A family moves into a haunted house."
+    )
+
+  const response = await generate({
+    ...base("SUBTITLE001", 4 * 3600),
+    subtitleTranscript: "[0:00] Welcome to the new house.\n[12:30] Look, a cat!"
+  })
+
+  expect(response).toEqual({ chapterCount: 2, ok: true })
+  expect(fetchCalls).toHaveLength(1)
+
+  const parts = fetchCalls[0].body.contents[0].parts
+
+  expect(parts).toHaveLength(1)
+  expect(parts[0].fileData).toBeUndefined()
+  expect(parts[0].text).toContain("Welcome to the new house.")
+
+  const saved = (storage[VIDEO_CHAPTERS_KEY] as any).SUBTITLE001
+
+  expect(saved.metadata.fromSubtitles).toBe(true)
+  expect(saved.source).toContain("from subtitles")
+})

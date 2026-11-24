@@ -9,6 +9,8 @@ import {
   ARCHIVE_FILE,
   buildChapterPrompt,
   buildChunkPrompt,
+  buildSubtitleChapterPrompt,
+  buildSubtitleWebPrompt,
   buildWebPrompt,
   CHAPTER_RESPONSE_SCHEMA,
   chooseMethods,
@@ -138,6 +140,7 @@ const storeResultNow = async (
   const metadata: ChapterMetadata = {
     chunks: outcome.chunks,
     extensionVersion: chrome.runtime.getManifest().version,
+    ...(payload.subtitleTranscript ? { fromSubtitles: true } : {}),
     generatedAt,
     method: outcome.method,
     model: outcome.model,
@@ -333,6 +336,32 @@ const runApi = async (
     throw new NeedsKeyError("No API key set")
   }
 
+  if (payload.subtitleTranscript) {
+    const text = await requestGemini(
+      settings,
+      [
+        {
+          text: buildSubtitleChapterPrompt({
+            durationSeconds: payload.durationSeconds,
+            title: payload.title,
+            transcript: payload.subtitleTranscript
+          })
+        }
+      ],
+      API_TIMEOUT_FLOOR_MS,
+      {
+        longVideo: false,
+        schema: CHAPTER_RESPONSE_SCHEMA
+      }
+    )
+
+    return {
+      ...parseChapterAnswer(text),
+      method: "api",
+      model: settings.model
+    }
+  }
+
   if (
     payload.durationSeconds !== null &&
     payload.durationSeconds > SAFE_MAX_VIDEO_SECONDS
@@ -500,14 +529,24 @@ const runWebNow = async (
   settings: Settings
 ): Promise<GenerationOutcome> => {
   const requestId = crypto.randomUUID()
-  const timeoutMs = computeProcessingTimeoutMs(
-    payload.durationSeconds,
-    WEB_JOB_TIMEOUT_FLOOR_MS,
-    WEB_JOB_TIMEOUT_CEILING_MS
-  )
+  const timeoutMs = payload.subtitleTranscript
+    ? WEB_JOB_TIMEOUT_FLOOR_MS
+    : computeProcessingTimeoutMs(
+        payload.durationSeconds,
+        WEB_JOB_TIMEOUT_FLOOR_MS,
+        WEB_JOB_TIMEOUT_CEILING_MS
+      )
+  const prompt = payload.subtitleTranscript
+    ? buildSubtitleWebPrompt({
+        durationSeconds: payload.durationSeconds,
+        requestId,
+        title: payload.title,
+        transcript: payload.subtitleTranscript
+      })
+    : buildWebPrompt({ ...payload, requestId })
   const job: WebJob = {
     createdAt: Date.now(),
-    prompt: buildWebPrompt({ ...payload, requestId }),
+    prompt,
     requestId,
     timeoutMs,
     videoId: payload.videoId,
@@ -659,7 +698,12 @@ const generate = async (
   }
 
   const settings = await getSettings()
-  const methods = chooseMethods(settings, payload.durationSeconds)
+  // A subtitle transcript is plain text, so even a 3+ hour movie fits in one
+  // free web request without needing API video chunking.
+  const methods = chooseMethods(
+    settings,
+    payload.subtitleTranscript ? null : payload.durationSeconds
+  )
   const primary = methods[0]
   const errors: string[] = []
   const stopKeepAlive = keepAlive()
