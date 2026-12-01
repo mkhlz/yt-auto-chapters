@@ -2,16 +2,29 @@
   "name": "yt-auto-chapters",
   "displayName": "YT Auto Chapters",
   "version": "0.1.0",
-  "description": "Generate YouTube chapters with Gemini, on videos that don't already have them. Free web mode or your own API key, with an in-player chapter sidebar.",
+  "description": "Generate YouTube chapters with Gemini (free web mode, API key, or .srt/.vtt subtitles), with seek-bar segments and an in-player sidebar.",
+  "author": "Mikhil <https://github.com/mkhlz>",
+  "license": "MIT",
+  "homepage": "https://github.com/mkhlz/yt-auto-chapters#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mkhlz/yt-auto-chapters.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mkhlz/yt-auto-chapters/issues"
+  },
   "private": true,
   "keywords": [
     "plasmo",
     "browser-extension",
     "chrome-extension",
+    "manifest-v3",
     "youtube",
+    "youtube-chapters",
     "gemini",
     "chapters",
-    "timestamps"
+    "timestamps",
+    "subtitles"
   ],
   "scripts": {
     "dev": "plasmo dev",

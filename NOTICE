@@ -1,0 +1,9 @@
+YT Auto Chapters
+Copyright (c) 2026 Mikhil
+
+Portions of this project (initial YouTube player DOM mounting and seek bar
+segment rendering in src/content.tsx) are derived from:
+
+  Auto Chapters for YouTube
+  https://github.com/MohammadRRamis/summarize-youtube-videos
+  Licensed under the MIT License (as declared on its Firefox Add-ons listing).
