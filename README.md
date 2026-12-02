@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/TypeScript-5.3-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
     <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React" />
     <img src="https://img.shields.io/badge/Playwright-E2E-2EAD33?style=flat-square&logo=playwright&logoColor=white" alt="Playwright" />
-    <img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="MIT License" />
+    <img src="https://img.shields.io/badge/License-GPLv3-blue?style=flat-square" alt="GPL-3.0 License" />
   </p>
 </div>
 
@@ -153,4 +153,4 @@ For detailed engineering notes - including the seek-bar hover bug analysis, MV3 
 
 Originally forked from [Auto Chapters for YouTube](https://github.com/MohammadRRamis/summarize-youtube-videos) by MohammadRRamis (MIT), which provided the initial YouTube player DOM mounting and seek-bar rendering base. See [NOTICE](NOTICE) for attribution details.
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).
