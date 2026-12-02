@@ -6,7 +6,7 @@ This document preserves the architectural decisions, edge cases, and root-cause 
 
 ## Where It Came From
 
-Started as a fork of [Auto Chapters for YouTube](https://github.com/MohammadRRamis/summarize-youtube-videos) (MIT). That extension's DOM work — mounting into YouTube's player, drawing chapter segments on the seek bar, and rendering the panel under the video — is the base this project builds on, and its "drive the Gemini web app in a tab" idea survives as one of the two generation methods here.
+Started as a fork of [Auto Chapters for YouTube](https://github.com/MohammadRRamis/summarize-youtube-videos) (MIT). That extension's DOM work - mounting into YouTube's player, drawing chapter segments on the seek bar, and rendering the panel under the video - is the base this project builds on, and its "drive the Gemini web app in a tab" idea survives as one of the two generation methods here.
 
 Everything else grew out of running the original for a day and hitting its rough edges one at a time: a hover label that vanished the instant the mouse stopped moving, a button that jumped around whenever another extension's button so much as twitched, and no way to fall back to something more reliable when the free path had a bad day.
 
@@ -16,10 +16,10 @@ Everything else grew out of running the original for a day and hitting its rough
 
 This took two attempts to actually fix, and the reason why is instructive.
 
-The upstream extension wrote the chapter name straight into one of YouTube's own tooltip elements. YouTube clears that element's text a moment after the mouse stops moving (as part of its own preview-tooltip lifecycle), which wiped out the borrowed name right along with it — so the label only ever looked like it worked while the mouse was actively moving.
+The upstream extension wrote the chapter name straight into one of YouTube's own tooltip elements. YouTube clears that element's text a moment after the mouse stops moving (as part of its own preview-tooltip lifecycle), which wiped out the borrowed name right along with it - so the label only ever looked like it worked while the mouse was actively moving.
 
 - **First fix:** Stop touching YouTube's tooltip; draw the name in our own element, positioned from wherever YouTube's preview tooltip currently is. This didn't work either, for a subtler reason: the position was still _derived from_ whether that tooltip was currently visible, and YouTube hides its own tooltip on the same "mouse went idle" schedule. Same bug, one layer down.
-- **Second fix (the actual one):** It turned out the extension's own remount logic was the real culprit. The chapter UI re-scans and rebuilds itself on _any_ nearby DOM mutation — and YouTube's tooltip mutates constantly while you hover the seek bar. Every rebuild unconditionally tore down and recreated the hover event listeners, and that teardown cleared the hover state as a side effect. While the mouse kept moving, a fresh `mousemove` re-populated the label before anyone would notice; the instant it stopped, nothing re-triggered it after the next teardown, so it just stayed cleared. The fix was to make that rebuild idempotent: skip it entirely when the underlying element hasn't actually changed. There is a regression test (`tests/extension.spec.ts`) that fires a burst of unrelated mutations with the mouse held still, specifically so this can't quietly come back.
+- **Second fix (the actual one):** It turned out the extension's own remount logic was the real culprit. The chapter UI re-scans and rebuilds itself on _any_ nearby DOM mutation - and YouTube's tooltip mutates constantly while you hover the seek bar. Every rebuild unconditionally tore down and recreated the hover event listeners, and that teardown cleared the hover state as a side effect. While the mouse kept moving, a fresh `mousemove` re-populated the label before anyone would notice; the instant it stopped, nothing re-triggered it after the next teardown, so it just stayed cleared. The fix was to make that rebuild idempotent: skip it entirely when the underlying element hasn't actually changed. There is a regression test (`tests/extension.spec.ts`) that fires a burst of unrelated mutations with the mouse held still, specifically so this can't quietly come back.
 
 ### Hover Label Placement
 
@@ -33,13 +33,13 @@ The upstream extension wrote the chapter name straight into one of YouTube's own
 6. 19px gap
 7. Seek bar
 
-Below the thumbnail landed on the timestamp (which YouTube renders in a different element on different videos, so the first fix, which cleared one of them, missed on the other). Inside the thumbnail covered the preview image. None of the gaps fit a 25px label. The only free space is above the whole stack, so that's where it goes — clamped to stay inside the player, falling back to the thumbnail's bottom edge only on a player too short to fit it above. The placement math was verified on the live page at the left edge, middle, and right edge of the bar, against every element in the stack.
+Below the thumbnail landed on the timestamp (which YouTube renders in a different element on different videos, so the first fix, which cleared one of them, missed on the other). Inside the thumbnail covered the preview image. None of the gaps fit a 25px label. The only free space is above the whole stack, so that's where it goes - clamped to stay inside the player, falling back to the thumbnail's bottom edge only on a player too short to fit it above. The placement math was verified on the live page at the left edge, middle, and right edge of the bar, against every element in the stack.
 
 ---
 
 ## The Button Getting Stuck on "Generating chapters..."
 
-Gemini can answer with a plain-text refusal or error instead of chapters (e.g., *"I seem to be encountering an error. Can I try something else for you?"* on an otherwise ordinary short video). That text never matches the JSON parser looking for chapters, and the Gemini-tab content script (`src/contents/gemini.ts`) previously had no other way to notice Gemini was done responding — it just kept quietly waiting for JSON until the background worker's multi-minute timeout expired.
+Gemini can answer with a plain-text refusal or error instead of chapters (e.g., *"I seem to be encountering an error. Can I try something else for you?"* on an otherwise ordinary short video). That text never matches the JSON parser looking for chapters, and the Gemini-tab content script (`src/contents/gemini.ts`) previously had no other way to notice Gemini was done responding - it just kept quietly waiting for JSON until the background worker's multi-minute timeout expired.
 
 **The fix (second attempt):** The first version treated "the page's text stopped changing for 5 seconds" as Gemini being done, which broke healthy runs on real videos: Gemini keeps its **Stop** button on screen while it watches a video and can sit for 20+ seconds with no page text changing (measured: text static from second 1 to second 21, JSON appearing at 21, Stop disappearing at 22).
 
@@ -56,7 +56,7 @@ Two additional defensive layers were added alongside this:
 
 Exposed by the quiescence fix above: on _any_ failure, the background worker used to unconditionally un-minimize and focus the Gemini window "so the user can see what went wrong." Once refusals were caught in seconds instead of minutes, the window started popping open for every ordinary refusal.
 
-Fixed by making the decision explicit: a structured result flags whether the window is actually worth keeping open (only actionable failures like *"not signed in"* or *"couldn't find the composer/send button"*). Everything else — success or an ordinary Gemini refusal — closes the window automatically.
+Fixed by making the decision explicit: a structured result flags whether the window is actually worth keeping open (only actionable failures like *"not signed in"* or *"couldn't find the composer/send button"*). Everything else - success or an ordinary Gemini refusal - closes the window automatically.
 
 ### Why a Minimized Window Is the Practical Floor
 
@@ -73,7 +73,7 @@ The sidebar's toggle button moved three times before settling on its current des
 1. **Inside `.ytp-right-controls`:** Got shoved around by SponsorBlock's hover-expanding buttons in the same flex row.
 2. **Floating dark circle on the player:** Solved displacement, but a 65%-opacity dark circle nearly vanished over dark scenes. Added a light ring and drop shadow, verified against live video frames.
 3. **Actions row under the video:** Guaranteed contrast against YouTube's chrome, but required scrolling on larger players and an unlabeled icon wasn't self-explanatory.
-4. **Back to floating on the player — with label, dragging, and proper z-index:** Keeps the ring-and-shadow contrast fix, adds a `"Chapters"` text label, sits at `z-index: 58` (below YouTube's `.ytp-overlays-container` at `59` so it never blocks end screens, ad overlays, or fullscreen titles), and can be dragged anywhere in the player (clamped above the control bar). Its position is saved as a fraction of the available player area so it scales cleanly between default, theater, and fullscreen views.
+4. **Back to floating on the player - with label, dragging, and proper z-index:** Keeps the ring-and-shadow contrast fix, adds a `"Chapters"` text label, sits at `z-index: 58` (below YouTube's `.ytp-overlays-container` at `59` so it never blocks end screens, ad overlays, or fullscreen titles), and can be dragged anywhere in the player (clamped above the control bar). Its position is saved as a fraction of the available player area so it scales cleanly between default, theater, and fullscreen views.
 
 ---
 
@@ -102,7 +102,7 @@ Hovering the sidebar title displays a human-readable summary of this metadata (m
 Uninstalling an unpacked extension or clearing browser site data wipes `chrome.storage.local`. To prevent losing saved chapters:
 
 - **Automatic archive:** After each successful generation, the full cache is written to `Downloads/YT Auto Chapters/archive.json` (overwriting one fixed file and erasing its download-shelf entry so it doesn't clutter history). Can be toggled off or triggered on demand via **"Back up now"** in settings.
-- **Non-destructive Import/Export:** Import lives on the full Options page (toolbar popups close as soon as a native file picker takes focus) and **never overwrites existing chapters** — it only fills in missing or empty entries. Accepts the extension's archive format, a plain `videoId -> result` map, or an array of `{ videoId, chapters, summary }` rows.
+- **Non-destructive Import/Export:** Import lives on the full Options page (toolbar popups close as soon as a native file picker takes focus) and **never overwrites existing chapters** - it only fills in missing or empty entries. Accepts the extension's archive format, a plain `videoId -> result` map, or an array of `{ videoId, chapters, summary }` rows.
 - **Clear confirmation:** Clearing the cache explicitly confirms first.
 
 Two bugs uncovered and fixed while building this:
@@ -128,5 +128,5 @@ Per Google's video-understanding documentation, Gemini models with a 1M-token co
 
 - **Videos with native YouTube chapters:** Detected fresh on every navigation (not cached). No "Generate Chapters" button or duplicate under-video panel is rendered, while the sidebar still mounts and reads the creator's chapters directly from the page (YouTube's chapter panel markup or description timestamp links). Seek-bar segments are drawn only if YouTube's own bar is undivided.
 - **SponsorBlock:** Safe to run alongside this extension. Storage and messaging are isolated by the browser, and floating the Chapters button avoids flex-row collisions with SponsorBlock's controls.
-- **Other AI chapter extensions:** Do not run alongside the original *Auto Chapters for YouTube* or similar extensions — they target the same player containers and will stomp on each other's DOM.
+- **Other AI chapter extensions:** Do not run alongside the original *Auto Chapters for YouTube* or similar extensions - they target the same player containers and will stomp on each other's DOM.
 - **Extensions targeting `.ytp-chapters-container`:** When hiding YouTube's default undivided seek-bar segment, this extension hides only YouTube's own native segment markup specifically, leaving any third-party elements untouched.
