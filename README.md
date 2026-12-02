@@ -2,7 +2,7 @@
   <img src="assets/icon.png" alt="YT Auto Chapters icon" width="80" height="80" />
   <h1>YT Auto Chapters</h1>
   <p>
-    <strong>Generate YouTube chapters with Gemini — free web mode, your own API key, or <code>.srt</code>/<code>.vtt</code> subtitles — with real seek-bar segments, persistent hover previews, and an in-player sidebar.</strong>
+    <strong>Generate YouTube chapters with Gemini - free web mode, your own API key, or <code>.srt</code>/<code>.vtt</code> subtitles - with real seek-bar segments, persistent hover previews, and an in-player sidebar.</strong>
   </p>
 
   <p>
@@ -19,7 +19,7 @@
 
 ## Overview
 
-**YT Auto Chapters** is a Chromium browser extension that uses Gemini to generate English navigation chapters and summaries for YouTube videos that don't already have them — without subscriptions or paywalls.
+**YT Auto Chapters** is a Chromium browser extension that uses Gemini to generate English navigation chapters and summaries for YouTube videos that don't already have them - without subscriptions or paywalls.
 
 Use **Gemini web** for free (via a minimized background window), your own **Gemini API key** (for zero-window direct requests and >3-hour sectioned videos), or upload a local **`.srt` / `.vtt` subtitle file** when YouTube captions are unavailable.
 
@@ -30,7 +30,7 @@ Use **Gemini web** for free (via a minimized background window), your own **Gemi
   - **Gemini API (Bring Your Own Key):** Calls `generativelanguage.googleapis.com` directly with a key from [Google AI Studio](https://aistudio.google.com/apikey) for structured JSON output with no extra windows. Includes a live model picker populated from your key.
   - **Automatic Fallback:** Either method can be primary with the other as an automatic fallback.
 - **Subtitle File Support (`.srt` / `.vtt`)**
-  - Upload local `.srt` or `.vtt` transcripts to generate chapters directly from text — useful when a video has no captions or Gemini web can't watch it directly.
+  - Upload local `.srt` or `.vtt` transcripts to generate chapters directly from text - useful when a video has no captions or Gemini web can't watch it directly.
 - **Long Video Support (>3 Hours)**
   - Videos over 3 hours are automatically split into ~90-minute sections via the Gemini API (`videoMetadata` time offsets) and merged seamlessly onto the full timeline.
   - By default, *"Use my API key only for videos over 3 hours"* is enabled so short videos stay free on Gemini web while long videos use your API key.
@@ -41,7 +41,7 @@ Use **Gemini web** for free (via a minimized background window), your own **Gemi
   - Draws real chapter segments on YouTube's seek bar with a hover chapter label positioned above YouTube's preview stack that stays visible even when the mouse sits still.
   - Also renders a collapsible chapter panel under the video.
 - **Native Chapters Support**
-  - Videos that already have creator chapters cost zero Gemini requests — the sidebar reads YouTube's native chapters straight from the page (and fills in seek-bar segments if YouTube didn't draw them).
+  - Videos that already have creator chapters cost zero Gemini requests - the sidebar reads YouTube's native chapters straight from the page (and fills in seek-bar segments if YouTube didn't draw them).
 - **Local Caching & Durable Backups**
   - Results are cached in `chrome.storage.local` (up to 500 videos) so revisiting a video never spends another request.
   - Automatically backs up the full cache to `Downloads/YT Auto Chapters/archive.json`, plus manual **Export** and non-destructive **Import** in Settings.
@@ -145,7 +145,7 @@ pnpm package
 - **SponsorBlock:** Fully compatible; the floating Chapters button avoids flex-row collisions with SponsorBlock's player controls.
 - **Other AI chapter extensions:** Keep only one enabled at a time so they don't compete for the same YouTube player DOM containers.
 
-For detailed engineering notes — including the seek-bar hover bug analysis, MV3 service worker safeguards, why a minimized window is the practical floor for web mode, and long-video sectioning internals — see [docs/DESIGN_NOTES.md](docs/DESIGN_NOTES.md).
+For detailed engineering notes - including the seek-bar hover bug analysis, MV3 service worker safeguards, why a minimized window is the practical floor for web mode, and long-video sectioning internals - see [docs/DESIGN_NOTES.md](docs/DESIGN_NOTES.md).
 
 ---
 
