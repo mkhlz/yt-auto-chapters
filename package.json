@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Generate YouTube chapters with Gemini (free web mode, API key, or .srt/.vtt subtitles), with seek-bar segments and an in-player sidebar.",
   "author": "Mikhil <https://github.com/mkhlz>",
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "homepage": "https://github.com/mkhlz/yt-auto-chapters#readme",
   "repository": {
     "type": "git",
